@@ -179,19 +179,25 @@ def ensure_v4_tags(tags):
 def start_prep():
     """Data prep runs on this runtime's CPUs in the background while the GPU trains."""
     procs = []
+    running = subprocess.run("pgrep -af '[s]cripts.prepare'", shell=True, capture_output=True,
+                             text=True).stdout
+    if running.strip():                      # a restarted pipeline must not start a second copy
+        log("prep already running; not starting another copy")
+        return procs
+    nice = ["nice", "-n", "19"]              # prep must not starve the GPU job of CPU
     for grp in PREP_GROUPS:
         todo = [t for t in grp if not os.path.exists(f"{DSV4}/done_{t}.json")]
         if not todo:
             continue
         lf = open(f"{LOGS}/prep_{'_'.join(todo)}.log", "a")
         procs.append(subprocess.Popen(
-            [sys.executable, "-u", "-m", "scripts.prepare_v4", "--out", NEW, "--sync-dir", DSV4,
+            nice + [sys.executable, "-u", "-m", "scripts.prepare_v4", "--out", NEW, "--sync-dir", DSV4,
              "--only", *todo], stdout=lf, stderr=subprocess.STDOUT))
         log(f"prep started: {todo}")
     if not os.path.exists(f"{DSV4}/sft/manifest.json"):
         lf = open(f"{LOGS}/prep_sft.log", "a")
         procs.append(subprocess.Popen(
-            f"{sys.executable} -u -m scripts.prepare_sft_v4 --examples 30000 --seq 16384 "
+            f"nice -n 19 {sys.executable} -u -m scripts.prepare_sft_v4 --examples 30000 --seq 16384 "
             f"--out {LOCAL}/sft && mkdir -p {DSV4}/sft && cp {LOCAL}/sft/*.bin {LOCAL}/sft/*.json* {DSV4}/sft/",
             shell=True, stdout=lf, stderr=subprocess.STDOUT))
         log("SFT build started")
@@ -436,13 +442,13 @@ def main():
     # 0. Phase 0: measure, kernel gate
     if not done(st, "phase0"):
         status("phase 0: GPU throughput matrix + kernel gate")
-        sh("pip -q install --no-deps flash-linear-attention einops", "phase0.log", check=False)
+        sh("pip -q install --no-deps flash-linear-attention==0.6.1 fla-core==0.6.1 einops", "phase0.log", check=False)
         sh(f"{sys.executable} -u -m scripts.bench_v4 --ckpt {V3_BASE} --data-dir {DATA} "
            f"--out {EV}/phase0.json", "phase0.log")
         finish(st, "phase0", decision=json.load(open(f"{EV}/phase0.json"))["decision"])
     p0 = st["phase0"]["decision"]
     if p0.get("gla_impl") == "fla":
-        sh("pip -q install --no-deps flash-linear-attention einops", check=False)
+        sh("pip -q install --no-deps flash-linear-attention==0.6.1 fla-core==0.6.1 einops", check=False)
     if "plan" not in st or args.replan:
         st["plan"] = plan_tokens(st, args.units_left - 4, p0)
         save_state(st)
