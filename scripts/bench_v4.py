@@ -104,7 +104,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--match-steps", type=int, default=80)
+    ap.add_argument("--seqs", default="4096,16384,32768", help="sequence lengths to measure")
+    ap.add_argument("--no-fla", action="store_true", help="torch GLA only (e.g. Windows, no Triton)")
     args = ap.parse_args()
+    seqs = [int(x) for x in args.seqs.split(",")]
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = True
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
@@ -117,11 +120,14 @@ def main():
     except Exception as e:
         have_fla = False
         res["fla_error"] = str(e)[:300]
+    have_fla = have_fla and not args.no_fla
     gla_opts = ["torch", "fla"] if have_fla else ["torch"]
 
-    plan = [(4096, 16, e, g) for g in gla_opts for e in (1, 2, 0)]
-    plan += [(16384, 4, e, g) for g in gla_opts for e in (1, 2)]
-    plan += [(32768, 2, e, g) for g in gla_opts for e in (1, 2)]
+    start = {4096: 16, 8192: 8, 16384: 4, 32768: 2}
+    plan = []
+    for seq in seqs:
+        evs = (1, 2, 0) if seq <= 8192 else (1, 2)
+        plan += [(seq, start.get(seq, max(1, 65536 // seq)), e, g) for g in gla_opts for e in evs]
     for seq, batch0, every, gla in plan:
         batch = batch0
         while True:                     # on OOM halve the micro-batch (a 40 GB A100 needs it)
@@ -154,14 +160,14 @@ def main():
     gate = {"speed": False, "match": False, "parity": False, "engine": True}
     if have_fla:
         sp = {}
-        for seq in (4096, 16384):
+        for seq in [x for x in (4096, 16384) if x in seqs]:
             bt, bf = best(seq, "torch"), best(seq, "fla")
             sp[seq] = (bf["tok_s"] / bt["tok_s"]) if (bt and bf) else 0.0
         gate["speedup"] = {str(k): round(v, 3) for k, v in sp.items()}
         gate["speed"] = all(v >= 1.10 for v in sp.values())
         if gate["speed"]:
             try:
-                par = {str(s): parity(ck, s, device) for s in (4096, 16384)}
+                par = {str(s): parity(ck, s, device) for s in (4096, 16384) if s in seqs}
                 gate["parity_max_abs"] = par
                 gate["parity"] = all(v <= 1e-3 for p in par.values() for v in p.values())
             except Exception as e:
@@ -182,7 +188,7 @@ def main():
     adopt = have_fla and all(gate[k] for k in ("speed", "match", "parity", "engine"))
     gla = "fla" if adopt else "torch"
     decision = {"gla_impl": gla, "kernel_gate": gate}
-    for seq in (4096, 16384, 32768):
+    for seq in seqs:
         b = best(seq, gla)
         if b:
             decision[str(seq)] = dict(batch=b["batch"], ckpt_every=b["ckpt_every"], tok_s=b["tok_s"],

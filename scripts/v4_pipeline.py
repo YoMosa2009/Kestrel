@@ -75,19 +75,26 @@ def status(msg):
     log("STATUS", msg)
 
 
-def sh(cmd, logname=None, check=True, env=None):
-    """Run a command, streaming its output to stdout and (optionally) a log on Drive."""
+def sh(cmd, logname=None, check=True, env=None, poll=None):
+    """Run a command, streaming its output to stdout and (optionally) a log on Drive.
+    poll(): checked about once a minute; returning True stops the command (rc -15)."""
     log("$", cmd if isinstance(cmd, str) else " ".join(cmd))
     lf = open(f"{LOGS}/{logname}", "a") if logname else None
     p = subprocess.Popen(cmd, shell=isinstance(cmd, str), stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, bufsize=1,
                          env={**os.environ, **(env or {})})
-    tail = []
+    tail, last = [], time.time()
     for line in p.stdout:
         sys.stdout.write(line)
         if lf:
             lf.write(line); lf.flush()
         tail = (tail + [line])[-40:]
+        if poll and time.time() - last > 60:
+            last = time.time()
+            if poll():
+                log("poll asked to stop:", cmd if isinstance(cmd, str) else " ".join(cmd[:6]))
+                p.terminate()
+                break
     p.wait()
     if lf:
         lf.close()
@@ -202,42 +209,127 @@ def wait_tags(tags, what):
 
 # ------------------------------------------------------------------ training
 
+def train_args(out, *, steps, seq, mix=None, sft_dir=None, init_from=None, arch="", sched_start=None,
+               warmup=30, decay_frac=0.0, muon=0.005, adamw=0.00075, eval_every=500, data_dir=DATA):
+    """kestrel.train arguments shared by the Colab and the local (3060) runs; batch, accumulation
+    and checkpointing are added per GPU."""
+    a = ["--preset", "nano", "--bf16", "--fused-adam", "--prefetch", "3", "--seq", str(seq),
+         "--steps", str(steps), "--warmup", str(warmup), "--decay-frac", str(decay_frac),
+         "--muon-lr", str(muon), "--adamw-lr", str(adamw), "--out", out, "--log-every", "20",
+         "--eval-every", str(eval_every), "--eval-iters", "4", "--ckpt-every", "400",
+         "--ckpt-secs", "2400"]
+    if arch:
+        a += ["--arch", arch]
+    if mix:
+        a += ["--data-dir", data_dir, "--curriculum", "--mix", mix]
+    if sft_dir:
+        a += ["--sft-dir", sft_dir]
+    if init_from:
+        a += ["--init-from", init_from]
+    if sched_start is not None:
+        a += ["--schedule-start", str(sched_start)]
+    return a
+
+
 def train(run, *, steps, seq, batch, accum, mix=None, sft_dir=None, init_from=None, arch="",
           sched_start=None, warmup=30, decay_frac=0.0, muon=0.005, adamw=0.00075, p0=None,
-          eval_every=500, logname=None):
+          eval_every=500, logname=None, poll=None):
+    """Returns "done", or "aborted" when poll() asked to stop."""
     os.makedirs(run, exist_ok=True)
     if run_finished(run):
         log(f"{run} already finished")
-        return
+        return "done"
     sk = p0.get(str(seq), {}) if p0 else {}
     every = sk.get("ckpt_every", 1)
-    cmd = [sys.executable, "-u", "-m", "kestrel.train", "--preset", "nano", "--bf16", "--fused-adam",
-           "--prefetch", "3", "--seq", str(seq), "--batch", str(batch), "--accum", str(accum),
-           "--steps", str(steps), "--warmup", str(warmup), "--decay-frac", str(decay_frac),
-           "--muon-lr", str(muon), "--adamw-lr", str(adamw), "--out", run, "--log-every", "20",
-           "--eval-every", str(eval_every), "--eval-iters", "4", "--ckpt-every", "400",
-           "--ckpt-secs", "2400"]
-    if every > 0:
-        cmd += ["--grad-checkpoint", "--grad-checkpoint-every", str(every)]
     if p0 and p0.get("gla_impl") == "fla":
         arch = ",".join(a for a in (arch, "gla_impl=fla") if a)
-    if arch:
-        cmd += ["--arch", arch]
-    if mix:
-        cmd += ["--data-dir", DATA, "--curriculum", "--mix", mix]
-    if sft_dir:
-        cmd += ["--sft-dir", sft_dir]
-    if init_from and not os.path.exists(f"{run}/ckpt.pt"):
-        cmd += ["--init-from", init_from]
-    if sched_start is not None:
-        cmd += ["--schedule-start", str(sched_start)]
+    cmd = [sys.executable, "-u", "-m", "kestrel.train", "--batch", str(batch), "--accum", str(accum)]
+    cmd += train_args(run, steps=steps, seq=seq, mix=mix, sft_dir=sft_dir,
+                      init_from=init_from if not os.path.exists(f"{run}/ckpt.pt") else None,
+                      arch=arch, sched_start=sched_start, warmup=warmup, decay_frac=decay_frac,
+                      muon=muon, adamw=adamw, eval_every=eval_every)
+    if every > 0:
+        cmd += ["--grad-checkpoint", "--grad-checkpoint-every", str(every)]
+    stopped = {"v": False}
+
+    def _poll():
+        stopped["v"] = bool(poll and poll())
+        return stopped["v"]
+
     for attempt in range(3):
-        rc, tail = sh(cmd, logname or os.path.basename(run) + ".log", check=False)
+        rc, tail = sh(cmd, logname or os.path.basename(run) + ".log", check=False,
+                      poll=_poll if poll else None)
+        if stopped["v"]:
+            return "aborted"
         if run_finished(run):
-            return
+            return "done"
         log(f"training exited rc={rc} without finishing (attempt {attempt + 1}); retrying from ckpt")
         time.sleep(30)
     raise RuntimeError(f"{run} failed 3 times: {tail[-800:]}")
+
+
+# ------------------------------------------------------------------ local GPU (scripts/v4_local.py)
+
+JOBS = f"{V4}/jobs"
+LOCAL_CLAIM_GRACE = 45 * 60      # unclaimed this long -> the Colab GPU does the job itself
+
+
+def submit_local(key, job):
+    os.makedirs(JOBS, exist_ok=True)
+    p = f"{JOBS}/{key}.json"
+    if not os.path.exists(p) and not os.path.exists(f"{JOBS}/{key}.done.json"):
+        job.setdefault("submitted", time.time())
+        json.dump(job, open(p + ".tmp", "w"), indent=1)
+        os.replace(p + ".tmp", p)
+        log(f"local job submitted: {key}")
+
+
+def local_result(key):
+    p = f"{JOBS}/{key}.done.json"
+    return json.load(open(p)) if os.path.exists(p) else None
+
+
+def local_claimed(key):
+    return os.path.exists(f"{JOBS}/{key}.claimed.json")
+
+
+def local_unclaimed_too_long(key):
+    p = f"{JOBS}/{key}.json"
+    if local_claimed(key) or local_result(key) or not os.path.exists(p):
+        return False
+    return time.time() - json.load(open(p)).get("submitted", time.time()) > LOCAL_CLAIM_GRACE
+
+
+def withdraw_local(key):
+    """Take an unclaimed job back so the Colab GPU runs it."""
+    p = f"{JOBS}/{key}.json"
+    if os.path.exists(p) and not local_claimed(key):
+        os.replace(p, f"{JOBS}/{key}.withdrawn")
+        log(f"local job {key} withdrawn: running it on the Colab GPU")
+        return True
+    return False
+
+
+def local_eval_json(label):
+    return f"{EV}/local_{label}.json"
+
+
+def local_eval(label):
+    return json.load(open(local_eval_json(label)))[label]
+
+
+def local_train_job(key, *, seq, tok_step=TOK_STEP, inputs=(), tags=(), evals=None, priority=1, **kw):
+    """A training run on the 3060: trains in C:/kestrel_v4/runs/<key>, evaluates there, then uploads
+    ckpt.pt, status.json and metrics.jsonl to v4/runs/<key>/ for the Colab side."""
+    out = "{LRUNS}/" + key
+    job = dict(module="kestrel.train", args=train_args(out, seq=seq, data_dir="{DATA}", **kw),
+               bench=True, seq_key=str(seq), tok_step=tok_step, inputs=list(inputs), tags=list(tags),
+               priority=priority,
+               outputs=[[f"{out}/{f}", f"v4/runs/{key}/{f}"] for f in ("ckpt.pt", "metrics.jsonl", "status.json")])
+    if evals:
+        job["then"] = [["scripts.eval_v4", ["--ckpt", f"{out}/ckpt.pt", "--label", key,
+                                            "--out", "{KD}/v4/evals/local_" + key + ".json", *evals]]]
+    submit_local(key, job)
 
 
 def fork_run(src_run, dst_run):
@@ -254,6 +346,7 @@ def batch_for(seq, p0, default):
 
 
 def evalv4(ckpt, label, tasks, extra=""):
+    """Eval on the Colab GPU (blocking)."""
     sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {ckpt} --label {label} --out {EV}/v4_suite.json "
        f"--tasks {' '.join(tasks)} {extra}", "evals.log")
     return json.load(open(f"{EV}/v4_suite.json"))[label]
@@ -357,57 +450,110 @@ def main():
     log("plan", json.dumps(plan))
     stop_here("phase0")
 
-    # 0b. V3 baselines on the same suite
-    if not done(st, "baseline_v3"):
-        status("V3 baselines")
-        evalv4(V3_BASE, "v3_base", ["bench", "probes", "loops", "niah"], f"--data-dir {VAL5B}")
-        v3f = V3_FINAL if os.path.exists(V3_FINAL) else f"{KD}/runs/sft_v5/ckpt.pt"
-        evalv4(v3f, "v3_final", ["tools", "niah"], "--lengths 1024,4096,8192,16384 --niah-per 6")
-        finish(st, "baseline_v3")
+    # 0b. V3 baselines on the same suite: on the local 3060 (they only feed the final report)
+    v3f = V3_FINAL if os.path.exists(V3_FINAL) else f"{KD}/runs/sft_v5/ckpt.pt"
+    v3f_rel = os.path.relpath(v3f, KD).replace(os.sep, "/")
+    submit_local("base_v3_base", dict(
+        module="scripts.eval_v4", priority=3, inputs=["runs/pretrain_v3/ckpt.pt"],
+        args=["--ckpt", "{CACHE}/runs/pretrain_v3/ckpt.pt", "--label", "v3_base", "--out",
+              "{KD}/v4/evals/local_v3_base.json", "--tasks", "bench", "probes", "loops", "niah",
+              "--data-dir", "{VAL5B}"]))
+    submit_local("base_v3_final", dict(
+        module="scripts.eval_v4", priority=3, inputs=[v3f_rel],
+        args=["--ckpt", "{CACHE}/" + v3f_rel, "--label", "v3_final", "--out",
+              "{KD}/v4/evals/local_v3_final.json", "--tasks", "tools", "niah",
+              "--lengths", "1024,4096,8192,16384", "--niah-per", "6"]))
 
-    # 1. Phase 1: control vs retrofit package, both from V3 base
+    # 1. Phase 1: control arm on the local 3060, package arm on the Colab GPU, at the same time
     n1 = max(50, plan["p1"] // TOK_STEP)
-    for arm, arch in (("ctrl", ""), ("pkg", PACKAGE)):
+    p1_kw = dict(steps=V3_STEP + n1, mix=MIX_P1, sched_start=V3_STEP, eval_every=200)
+    if not done(st, "p1_ctrl") and not os.path.exists(f"{JOBS}/p1_ctrl.withdrawn"):
+        local_train_job("p1_ctrl", seq=4096, inputs=["runs/pretrain_v3/ckpt.pt"],
+                        init_from="{CACHE}/runs/pretrain_v3/ckpt.pt",
+                        evals=["--tasks", "probes", "loops", "--data-dir", "{VAL5B}", "--r", "2"], **p1_kw)
+
+    def p1_arm_on_colab(arm, arch):
         key = f"p1_{arm}"
-        if not done(st, key):
-            status(f"phase 1 arm {arm}: {n1} steps at 4k")
-            run = f"{RUNS}/{key}"
-            b, a = batch_for(4096, p0, 16)
-            train(run, steps=V3_STEP + n1, seq=4096, batch=b, accum=a, mix=MIX_P1, init_from=V3_BASE,
-                  arch=arch, sched_start=V3_STEP, p0=p0, eval_every=200)
-            r = evalv4(f"{run}/ckpt.pt", key, ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
-            finish(st, key, probes=r["probes"], loops=r["loops"])
-    if not done(st, "gate1"):
-        c, p = st["p1_ctrl"], st["p1_pkg"]
-        vc, vp = c["loops"]["R2"], p["loops"]["R2"]
-        rules = {"val_within_0.3pct": vp <= vc * 1.003,
-                 "probes_not_worse": p["probes"]["mean"] >= c["probes"]["mean"] - 0.01,
-                 "R3_beats_R2": p["loops"]["R3"] < p["loops"]["R2"]}
-        adopt = all(rules.values())
-        finish(st, "gate1", adopt_package=adopt, rules=rules, val_ctrl=vc, val_pkg=vp)
-        log("GATE 1", json.dumps(st["gate1"]))
-    arm = "pkg" if st["gate1"]["adopt_package"] else "ctrl"
+        status(f"phase 1 arm {arm} on the Colab GPU: {n1} steps at 4k")
+        run = f"{RUNS}/{key}"
+        b, a = batch_for(4096, p0, 16)
+        train(run, seq=4096, batch=b, accum=a, init_from=V3_BASE, arch=arch, p0=p0, **p1_kw)
+        r = evalv4(f"{run}/ckpt.pt", key, ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
+        finish(st, key, probes=r["probes"], loops=r["loops"], where="colab")
+
+    if not done(st, "p1_pkg"):
+        p1_arm_on_colab("pkg", PACKAGE)
+    if not done(st, "vision_smoke"):          # informs V4.x only; on the 3060, nobody waits for it
+        submit_local("vision_smoke", dict(
+            module="scripts.vision_smoke", priority=6, inputs=["v4/runs/p1_pkg/ckpt.pt"],
+            args=["--ckpt", "{CACHE}/v4/runs/p1_pkg/ckpt.pt", "--out", "{KD}/v4/evals/vision_smoke.json",
+                  "--data-dir", "{DATA}", "--cache", "C:/kestrel_v4/hf_vision", "--workers", "0"]))
+        finish(st, "vision_smoke", where="local")
+
+    def ctrl_ready():
+        """Record the local control arm once it is back; True when it is."""
+        if done(st, "p1_ctrl"):
+            return True
+        r = local_result("p1_ctrl")
+        if r is None:
+            return False
+        if r["rc"] != 0:
+            raise RuntimeError(f"local p1_ctrl failed: {r['tail'][-800:]}")
+        e = local_eval("p1_ctrl")
+        finish(st, "p1_ctrl", probes=e["probes"], loops=e["loops"], where="local",
+               batch=r.get("batch"), minutes=r.get("minutes"))
+        return True
+
+    def gate1():
+        if not done(st, "gate1"):
+            c, p = st["p1_ctrl"], st["p1_pkg"]
+            vc, vp = c["loops"]["R2"], p["loops"]["R2"]
+            rules = {"val_within_0.3pct": vp <= vc * 1.003,
+                     "probes_not_worse": p["probes"]["mean"] >= c["probes"]["mean"] - 0.01,
+                     "R3_beats_R2": p["loops"]["R3"] < p["loops"]["R2"]}
+            finish(st, "gate1", adopt_package=all(rules.values()), rules=rules, val_ctrl=vc, val_pkg=vp)
+            log("GATE 1", json.dumps(st["gate1"]))
+        return "pkg" if st["gate1"]["adopt_package"] else "ctrl"
+
+    if not ctrl_ready() and local_unclaimed_too_long("p1_ctrl") and withdraw_local("p1_ctrl"):
+        p1_arm_on_colab("ctrl", "")
     stop_here("phase1")
 
-    # 1b. vision smoke test (informs V4.x only; skipped if the script is absent or fails)
-    git_pull()
-    if not done(st, "vision_smoke") and os.path.exists("scripts/vision_smoke.py"):
-        status("vision smoke test")
-        rc, out = sh(f"{sys.executable} -u -m scripts.vision_smoke --ckpt {RUNS}/p1_pkg/ckpt.pt "
-                     f"--out {EV}/vision_smoke.json", "vision_smoke.log", check=False)
-        finish(st, "vision_smoke", rc=rc)
-
-    # 2. Phase 2: knowledge, code, math at 4k (stable LR, continues the adopted arm)
+    # 2. Phase 2: knowledge, code, math at 4k (stable LR, continues the adopted arm). If the local
+    # control arm is still running, Phase 2 starts speculatively from the package arm so the Colab
+    # GPU never idles; if Gate 1 then picks the control arm, that start is discarded and redone.
     if not done(st, "p2"):
         wait_tags(PHASE2_TAGS, "phase 2")
         run = f"{RUNS}/p2"
-        fork_run(f"{RUNS}/p1_{arm}", run)
         start = V3_STEP + n1
         n2 = plan["p2"] // TOK_STEP
-        status(f"phase 2: {n2} steps ({n2 * TOK_STEP / 1e9:.2f}B tokens) at 4k from arm {arm}")
         b, a = batch_for(4096, p0, 16)
-        train(run, steps=start + n2, seq=4096, batch=b, accum=a, mix=MIX_P2, sched_start=V3_STEP,
-              p0=p0, eval_every=500)
+        while True:
+            arm = gate1() if ctrl_ready() else "pkg"
+            spec = not done(st, "gate1")
+            if st.get("p2_from") and st["p2_from"] != arm:
+                log(f"Gate 1 picked {arm}; discarding the Phase 2 start from {st['p2_from']}")
+                shutil.rmtree(run, ignore_errors=True)
+            st["p2_from"] = arm
+            save_state(st)
+            fork_run(f"{RUNS}/p1_{arm}", run)
+            status(f"phase 2: {n2} steps ({n2 * TOK_STEP / 1e9:.2f}B tokens) at 4k from arm {arm}"
+                   + (" (speculative: local control arm still running)" if spec else ""))
+
+            def poll():
+                if done(st, "gate1") or not ctrl_ready():
+                    return False
+                return gate1() != arm          # the gate went the other way: stop and restart
+            res = train(run, steps=start + n2, seq=4096, batch=b, accum=a, mix=MIX_P2,
+                        sched_start=V3_STEP, p0=p0, eval_every=500, poll=poll if spec else None)
+            if res == "done":
+                if not done(st, "gate1"):      # finished before the local arm reported: wait for it
+                    while not ctrl_ready():
+                        status("phase 2 done; waiting for the local Phase 1 control arm (Gate 1)")
+                        time.sleep(120)
+                    if gate1() != arm:
+                        continue
+                break
         shutil.copy(f"{run}/ckpt.pt", f"{RUNS}/p2_predecay.pt")      # V4.x continues from here
         r = evalv4(f"{run}/ckpt.pt", "v4_p2", ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
         finish(st, "p2", steps=n2, probes=r["probes"], loops=r["loops"])
@@ -419,8 +565,38 @@ def main():
     nab = max(40, plan["ab"] // TOK_STEP)
     arms3 = {"nope": "attn_pos=nope,attn_logscale=1,attn_logscale_floor=4096,context_length=8192",
              "rope": "attn_pos=rope,rope_theta=1000000,rope_scale=1,context_length=8192"}
+    # the RoPE arm runs on the local 3060 while the Colab GPU trains the NoPE arm
+    rope_kw = dict(steps=p2_end + nab, mix=MIX_P3, arch=arms3["rope"], sched_start=p2_end, warmup=20,
+                   eval_every=10_000)
+    if not done(st, "p3ab_rope") and not os.path.exists(f"{JOBS}/p3ab_rope.withdrawn"):
+        local_train_job("p3ab_rope", seq=8192, inputs=["v4/runs/p2/ckpt.pt"],
+                        tags=[t for t in PHASE2_TAGS + PHASE3_TAGS if t in MIX_P3],
+                        init_from="{CACHE}/v4/runs/p2/ckpt.pt",
+                        evals=["--tasks", "niah", "loops", "--data-dir", "{VAL5B}", "--r", "2",
+                               "--lengths", "4096,8192,16384", "--niah-per", "8"], **rope_kw)
+
+    def rope_ready():
+        if done(st, "p3ab_rope"):
+            return True
+        r = local_result("p3ab_rope")
+        if r is None:
+            return False
+        if r["rc"] != 0:
+            raise RuntimeError(f"local p3ab_rope failed: {r['tail'][-800:]}")
+        e = local_eval("p3ab_rope")
+        nm = sum(e["niah"][k][L] or 0 for k in ("passkey", "kv") for L in ("8192", "16384")) / 4
+        finish(st, "p3ab_rope", niah_mean_8k_16k=round(nm, 3), val_r2=e["loops"]["R2"], niah=e["niah"],
+               where="local")
+        return True
+
     for a3, arch in arms3.items():
         key = f"p3ab_{a3}"
+        if a3 == "rope" and not done(st, key):
+            while not rope_ready():
+                if local_unclaimed_too_long(key) and withdraw_local(key):
+                    break                       # no local worker: run it here
+                status("waiting for the local RoPE arm (Phase 3 A/B)")
+                time.sleep(120)
         if not done(st, key):
             status(f"phase 3 A/B arm {a3}: {nab} steps at 8k")
             run = f"{RUNS}/{key}"
@@ -498,72 +674,9 @@ def main():
               init_from=f"{RUNS}/p4_decay/ckpt.pt", sched_start=s0, warmup=15, decay_frac=0.5,
               muon=0.004, adamw=0.0006, p0=p0, eval_every=50)
         finish(st, "sft", steps=n)
-    sft_ck = f"{RUNS}/sft_v4/ckpt.pt"
-
-    # context length to advertise: the longest length whose passkey + kv NIAH is >= 90%
-    if not done(st, "ctx_gate"):
-        r = evalv4(f"{RUNS}/p4_decay/ckpt.pt", "v4_decay", ["niah"],
-                   "--lengths 4096,8192,16384,32768 --niah-per 10")
-        ok = [L for L in (4096, 8192, 16384, 32768)
-              if min(r["niah"]["passkey"][str(L)] or 0, r["niah"]["kv"][str(L)] or 0) >= 0.9]
-        ctx = max(ok) if ok else 4096
-        finish(st, "ctx_gate", context=ctx, niah=r["niah"])
-    ctx = st["ctx_gate"]["context"]
-
+    # 5. context gate, Roost, final evals, export: scripts/v4_finish.py (pulled fresh)
     git_pull()
-    if not done(st, "roost"):
-        status("Roost: re-teach the self-facts")
-        a = "/content/assets"
-        os.makedirs(a, exist_ok=True)
-        if not os.path.isdir(f"{a}/roost-data"):
-            sh(f"wget -q -O {a}/roost-data.zip https://github.com/YoMosa2009/Kestrel/releases/download/v1.0.0/roost-data.zip"
-               f" && unzip -q -o {a}/roost-data.zip -d {a}/roost-data")
-        rc, _ = sh(f"{sys.executable} -u -m scripts.roost_v2 --ckpt {sft_ck} --replay-dir {a}/roost-data "
-                   f"--out /content/v4roost --skip-benchmark --v2-setting row-self-x2",
-                   "roost.log", check=False, env={"KESTREL_CONTEXT": str(ctx)})
-        built = os.path.exists("/content/v4roost/kestrel-nano-v2-weights.pt")
-        os.makedirs(f"{KD}/release_v4", exist_ok=True)
-        if built:
-            shutil.copy("/content/v4roost/kestrel-nano-v2-weights.pt", f"{KD}/release_v4/roost-weights.pt")
-        if os.path.exists("/content/v4roost/results.json"):
-            shutil.copy("/content/v4roost/results.json", f"{KD}/release_v4/roost-results.json")
-        finish(st, "roost", rc=rc, built=built)
-    final = f"{KD}/release_v4/roost-weights.pt" if st["roost"]["built"] else sft_ck
-
-    if not done(st, "final_evals"):
-        status("final evals")
-        evalv4(f"{RUNS}/p4_decay/ckpt.pt", "v4_base", ["bench", "probes", "loops"], f"--data-dir {VAL5B}")
-        evalv4(final, "v4_final", ["tools", "niah"])
-        sh(f"{sys.executable} -u -m scripts.eval_chat --ckpt {final} --label v4 --out {KD}/evals/chat_eval_v3.json",
-           "evals.log", check=False)
-        sh(f"{sys.executable} -u -m scripts.eval_generalization --ckpt {RUNS}/p4_decay/ckpt.pt "
-           f"--data-dir {LOCAL}/data_5b --seq 4096 --label v4_base --out {EV}/v4_generalization.json",
-           "evals.log", check=False)
-        finish(st, "final_evals")
-
-    if not done(st, "export"):
-        status("export + C# parity")
-        g = "/content/gguf"
-        os.makedirs(g, exist_ok=True)
-        name = '--name "Kestrel-Nano V4" --version V4'
-        sh(f"{sys.executable} -m scripts.export_gguf --ckpt {final} --out {g}/kestrel-nano-v4-f32.gguf "
-           f"--dtype f32 {name} --context {ctx} --fixture {g}/parity-v4.json --save-pt {g}/kestrel-nano-v4-weights.pt",
-           "export.log")
-        for q in ("f16", "q8_0"):
-            sh(f"{sys.executable} -m scripts.export_gguf --ckpt {final} --out {g}/kestrel-nano-v4-{q}.gguf "
-               f"--dtype {q} {name} --context {ctx}", "export.log")
-        dn = os.path.expanduser("~/.dotnet/dotnet")
-        if not os.path.exists(dn):
-            sh("curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0 > /dev/null")
-        for q in ("f32", "f16", "q8_0"):
-            sh(f"DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 {dn} run -c Release --project app/Kestrel.Cli "
-               f"-- parity {g}/kestrel-nano-v4-{q}.gguf {g}/parity-v4.json | tee {g}/parity-v4-{q}.txt",
-               "export.log", check=False)
-        sh(f"md5sum {g}/*.gguf | tee {g}/md5.txt")
-        for f in os.listdir(g):
-            if not f.endswith("f32.gguf"):
-                shutil.copy(f"{g}/{f}", f"{KD}/release_v4/{f}")
-        finish(st, "export", files=sorted(os.listdir(f"{KD}/release_v4")))
+    sh(f"{sys.executable} -u -m scripts.v4_finish", "finish.log")
     status("V4_PIPELINE_DONE")
     for p in procs:
         p.poll()
