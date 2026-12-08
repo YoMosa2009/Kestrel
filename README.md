@@ -78,6 +78,9 @@ docs/
   10-phase-c-plan.md            The 4.86B corpus + the dual-context v0.1 baseline
   11-v3-plan.md                 V3 plan: multi-token prediction, then distillation from a local teacher
   12-roost-v2.md                Roost V2: what was wrong with consolidation, the fixes, the measurements
+  13-v4-research.md             V4 research survey: looping (GLM-5.4), long context, early-fusion vision, data, components
+  14-v4-plan.md                 V4 plan (proposed, not started): spec, data mix, gated phases, Colab budget
+  papers/kestrel-v4-paper.md    V4 design paper (proposal; V4 not trained, no V4 results yet)
 kestrel/                        the model and trainer, trained and running
   config.py                     Model configs + presets (test/s/m/nano/mini)
   model.py                      Implementation: GLA hybrid, looped core, PKM, masked chunked CE
