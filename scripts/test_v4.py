@@ -82,6 +82,8 @@ def main():
         if any(k in n for k in names):
             if "log_scale" in n:
                 continue        # floor 8 < T, but its grad can be exactly tiny; checked below
+            if "vres" in n and n.startswith("entry.1."):
+                continue        # the first attention layer is the value source: no mix of its own
             assert p.grad is not None and p.grad.abs().sum() > 0, f"no grad: {n}"
     ls = [p for n, p in m.named_parameters() if "log_scale" in n]
     assert ls and all(p.grad is not None for p in ls)
