@@ -1,4 +1,4 @@
-"""Phase 0 (docs/14 §5, §5.1): measure the G4, decide checkpointing and the GLA kernel.
+"""Phase 0 (docs/14 §5, §5.1): measure the GPU (G4 or A100), decide checkpointing and the GLA kernel.
 
   1. throughput: tok/s and peak memory of real optimizer steps (V3 weights + the V4 package,
      bf16, fused AdamW, R sampled as in training) at seq 4k / 16k / 32k, for
@@ -122,22 +122,30 @@ def main():
     plan = [(4096, 16, e, g) for g in gla_opts for e in (1, 2, 0)]
     plan += [(16384, 4, e, g) for g in gla_opts for e in (1, 2)]
     plan += [(32768, 2, e, g) for g in gla_opts for e in (1, 2)]
-    for seq, batch, every, gla in plan:
-        rec = dict(seq=seq, batch=batch, ckpt_every=every, gla=gla)
-        try:
-            m, _ = build(ck, PACKAGE, gla, every, device)
-            r = timed_steps(m, seq, batch, args.steps, device)
-            rec.update(tok_s=r["tok_s"], peak_gb=r["peak_gb"])
-            free(m)
-        except torch.cuda.OutOfMemoryError:
-            rec["oom"] = True
+    for seq, batch0, every, gla in plan:
+        batch = batch0
+        while True:                     # on OOM halve the micro-batch (a 40 GB A100 needs it)
+            rec = dict(seq=seq, batch=batch, ckpt_every=every, gla=gla)
+            oom, m = False, None
             free()
-        except Exception as e:
-            rec["error"] = f"{type(e).__name__}: {str(e)[:200]}"
-            free()
-        res["runs"].append(rec)
-        print("  bench", rec, flush=True)
-        json.dump(res, open(args.out, "w"), indent=1)
+            try:
+                m, _ = build(ck, PACKAGE, gla, every, device)
+                r = timed_steps(m, seq, batch, args.steps, device)
+                rec.update(tok_s=r["tok_s"], peak_gb=r["peak_gb"])
+                m = r = None
+            except torch.cuda.OutOfMemoryError:
+                rec["oom"] = oom = True
+                m = None
+                free()
+            except Exception as e:
+                rec["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                free()
+            res["runs"].append(rec)
+            print("  bench", rec, flush=True)
+            json.dump(res, open(args.out, "w"), indent=1)
+            if not oom or batch == 1:
+                break
+            batch //= 2
 
     def best(seq, gla):
         ok = [r for r in res["runs"] if r["seq"] == seq and r["gla"] == gla and "tok_s" in r]

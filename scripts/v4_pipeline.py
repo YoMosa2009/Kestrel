@@ -31,7 +31,8 @@ NEW = f"{LOCAL}/new"              # this runtime's prepare_v4 output
 V3_BASE = f"{KD}/runs/pretrain_v3/ckpt.pt"
 V3_FINAL = f"{KD}/release_v3/roost-weights.pt"
 V3_STEP = 27540                   # V3 base: 19,940 + 7,600 steps
-UNITS_PER_HOUR = 10.05            # G4, HANDOFF.md §5
+UNITS_PER_HOUR = 10.05            # G4, HANDOFF.md §5; set from the GPU in main()
+UNITS_PER_HOUR_BY_GPU = {"A100": 6.7, "RTX PRO 6000": 10.05, "H100": 13.0}   # HANDOFF.md §5
 TOK_STEP = 196_608                # tokens per optimizer step in every phase (V3's)
 
 PACKAGE = ("loop_gate=1,loop_reinject=1,loop_embed=1,attn_out_gate=1,value_residual=1,canon=1,"
@@ -304,6 +305,11 @@ def main():
                     help="Colab compute units left when this session started (Resources panel)")
     ap.add_argument("--stop-after", default=None, help="stage name to stop after (debug)")
     args = ap.parse_args()
+    global UNITS_PER_HOUR
+    import torch
+    gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else ""
+    UNITS_PER_HOUR = next((v for k, v in UNITS_PER_HOUR_BY_GPU.items() if k in gpu), UNITS_PER_HOUR)
+    log(f"GPU {gpu}: planning at {UNITS_PER_HOUR} units/hour")
     for d in (V4, RUNS, EV, LOGS, DSV4, LOCAL, DATA, NEW):
         os.makedirs(d, exist_ok=True)
     st = load_state()
@@ -332,7 +338,7 @@ def main():
 
     # 0. Phase 0: measure, kernel gate
     if not done(st, "phase0"):
-        status("phase 0: G4 throughput matrix + kernel gate")
+        status("phase 0: GPU throughput matrix + kernel gate")
         sh("pip -q install --no-deps flash-linear-attention einops", "phase0.log", check=False)
         sh(f"{sys.executable} -u -m scripts.bench_v4 --ckpt {V3_BASE} --data-dir {DATA} "
            f"--out {EV}/phase0.json", "phase0.log")
