@@ -60,8 +60,11 @@ def a_hermes4(row):
     if not isinstance(conv, list) or not conv:
         return []
     sys0 = next((m["value"] for m in conv if m.get("from") == "system"), "")
-    m = re.search(r"<tools>\s*(.*?)\s*</tools>", sys0, re.S)
-    tools = _lit(m.group(1)) if m else None
+    # the prompt's prose says "within <tools> </tools> XML tags" first: take the longest block
+    blocks = re.findall(r"<tools>\s*(.*?)\s*</tools>", sys0, re.S)
+    tools = _lit(max(blocks, key=len)) if blocks else None
+    if not isinstance(tools, list) and row.get("tools"):
+        tools = row["tools"] if isinstance(row["tools"], list) else _lit(row["tools"])
     if not isinstance(tools, list):
         return []
     turns = [("System", tools_system([_norm_tool(t) for t in tools], V4_SYSTEM))]
