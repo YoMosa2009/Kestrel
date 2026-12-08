@@ -143,7 +143,9 @@ def run_job(path):
             if every > 0:
                 args += ["--grad-checkpoint", "--grad-checkpoint-every", str(every)]
             info["batch"], info["ckpt_every"] = b, every
-        rc, tail = run_logged([PY, "-u", "-m", "kestrel.vramcap", job["module"], *args], logpath)
+        # nocap: the job is a coordinator that launches its own capped GPU processes (v4_diloco)
+        cap = [] if job.get("nocap") else ["kestrel.vramcap"]
+        rc, tail = run_logged([PY, "-u", "-m", *cap, job["module"], *args], logpath)
         for mod, extra in job.get("then", []):
             if rc != 0:
                 break

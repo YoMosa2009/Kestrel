@@ -34,6 +34,9 @@ V3_STEP = 27540                   # V3 base: 19,940 + 7,600 steps
 UNITS_PER_HOUR = 10.05            # G4, HANDOFF.md §5; set from the GPU in main()
 UNITS_PER_HOUR_BY_GPU = {"A100": 6.7, "RTX PRO 6000": 10.05, "H100": 13.0, "L4": 2.0}  # A100/G4: HANDOFF.md §5; L4: estimate, pass --units-per-hour
 TOK_STEP = 196_608                # tokens per optimizer step in every phase (V3's)
+ROUND_MIN = 60                    # shared Phase 2: Colab round length (minutes)
+LOCAL_ROUND_MIN = 50              # the 3060's training time per round (it also syncs via Drive)
+LOCAL_WAIT_S = 15 * 60            # how long the Colab GPU waits for the 3060's half of a round
 
 PACKAGE = ("loop_gate=1,loop_reinject=1,loop_embed=1,attn_out_gate=1,value_residual=1,canon=1,"
            "r_max=4,r_train_probs=0.2/0.45/0.25/0.1")
@@ -237,10 +240,18 @@ def train_args(out, *, steps, seq, mix=None, sft_dir=None, init_from=None, arch=
     return a
 
 
+def run_state(run):
+    try:
+        return json.load(open(f"{run}/status.json")).get("state")
+    except (OSError, ValueError):
+        return None
+
+
 def train(run, *, steps, seq, batch, accum, mix=None, sft_dir=None, init_from=None, arch="",
           sched_start=None, warmup=30, decay_frac=0.0, muon=0.005, adamw=0.00075, p0=None,
-          eval_every=500, logname=None, poll=None):
-    """Returns "done", or "aborted" when poll() asked to stop."""
+          eval_every=500, logname=None, poll=None, max_minutes=None):
+    """Returns "done", or "stopped" when max_minutes ran out or poll() asked to stop (the trainer
+    checkpoints and exits cleanly via control.json, so no work is lost)."""
     os.makedirs(run, exist_ok=True)
     if run_finished(run):
         log(f"{run} already finished")
@@ -256,19 +267,27 @@ def train(run, *, steps, seq, batch, accum, mix=None, sft_dir=None, init_from=No
                       muon=muon, adamw=adamw, eval_every=eval_every)
     if every > 0:
         cmd += ["--grad-checkpoint", "--grad-checkpoint-every", str(every)]
-    stopped = {"v": False}
+    if max_minutes:
+        cmd += ["--max-minutes", str(max_minutes)]
+    ctl = f"{run}/control.json"
+    asked = {"v": False}
 
     def _poll():
-        stopped["v"] = bool(poll and poll())
-        return stopped["v"]
+        if not asked["v"] and poll():
+            asked["v"] = True
+            log(f"poll: stopping {os.path.basename(run)} at its next step")
+            json.dump({"command": "stop"}, open(ctl, "w"))
+        return False
 
     for attempt in range(3):
+        if os.path.exists(ctl):
+            os.remove(ctl)
         rc, tail = sh(cmd, logname or os.path.basename(run) + ".log", check=False,
                       poll=_poll if poll else None)
-        if stopped["v"]:
-            return "aborted"
         if run_finished(run):
             return "done"
+        if rc == 0 and run_state(run) == "stopped":
+            return "stopped"
         log(f"training exited rc={rc} without finishing (attempt {attempt + 1}); retrying from ckpt")
         time.sleep(30)
     raise RuntimeError(f"{run} failed 3 times: {tail[-800:]}")
@@ -406,6 +425,8 @@ def main():
     ap.add_argument("--units-per-hour", type=float, default=None,
                     help="measured Colab rate for this GPU (Resources panel); overrides the table")
     ap.add_argument("--replan", action="store_true", help="recompute the token plan")
+    ap.add_argument("--no-shared-p2", action="store_true",
+                    help="Phase 2 on the Colab GPU alone (no rounds with the local 3060)")
     args = ap.parse_args()
     global UNITS_PER_HOUR
     import torch
@@ -525,6 +546,80 @@ def main():
         p1_arm_on_colab("ctrl", "")
     stop_here("phase1")
 
+    def p2_rounds(run, arm, start, n2, kw):
+        """Phase 2 in ~1 h rounds; the local 3060 trains a second replica and the weights are averaged
+        after every round (Tier 2, scripts/v4_diloco.py). Phase 2's length counts the tokens of both.
+        The first round with the 3060 must match the Colab-only weights' validation loss, or shared
+        training is switched off and the Colab GPU finishes Phase 2 alone."""
+        from scripts.v4_diloco import ColabSide, apply_delta, put_model
+        D = ColabSide(f"{V4}/diloco", f"{LOCAL}/diloco_base.pt")
+        ck = f"{run}/ckpt.pt"
+        ds = st.get("diloco")
+        if not ds or ds.get("arm") != arm:
+            shutil.rmtree(D.root, ignore_errors=True)
+            os.makedirs(D.root, exist_ok=True)
+            ds = st["diloco"] = dict(arm=arm, on=not args.no_shared_p2, round=0, local_tokens=0,
+                                     round_step=ck_step(ck), rounds=[])
+            save_state(st)
+            if ds["on"]:
+                D.publish(0, ck)
+        if ds["on"] and not D.stopped():
+            targs = train_args("{LRUNS}/p2_local", steps=start + 20 * n2, data_dir="{DATA}", **{
+                k: v for k, v in kw.items() if k in ("seq", "mix", "sched_start", "eval_every")})
+            i = targs.index("--out")
+            del targs[i:i + 2]
+            submit_local(f"p2_local_{arm}", dict(
+                module="scripts.v4_diloco", nocap=True, bench=True, seq_key="4096", tok_step=TOK_STEP,
+                priority=2, tags=list(PHASE2_TAGS),
+                args=["local", "--run", "{LRUNS}/p2_local", "--minutes", str(LOCAL_ROUND_MIN),
+                      "--tok-step", str(TOK_STEP), "--", *targs]))
+        while True:
+            cur = ck_step(ck)
+            credited = (cur - start) + ds["local_tokens"] // TOK_STEP
+            if credited >= n2:
+                break
+            n = ds["round"]
+            status(f"phase 2 from arm {arm}, round {n}: {credited}/{n2} steps of tokens in "
+                   f"({ds['local_tokens'] / 1e9:.2f}B from the 3060)" + ("" if ds["on"] else " [Colab only]"))
+            res = train(run, steps=cur + (n2 - credited), max_minutes=ROUND_MIN if ds["on"] else None, **kw)
+            if not ds["on"]:
+                if res == "done":
+                    break
+                continue
+            after = ck_step(ck)
+            meta = D.local_meta(n)
+            if meta is None and D.joined(n):
+                status(f"phase 2 round {n}: waiting for the 3060's half of the round")
+                meta = D.wait_local(n, LOCAL_WAIT_S)
+            base, ckd, delta, used = D.combine(n, ck, (after - ds["round_step"]) * TOK_STEP, meta)
+            if "local" in used and not ds.get("validated"):
+                tmp = f"{LOCAL}/p2_shared_check.pt"
+                trial = dict(ckd)
+                put_model(trial, apply_delta(base, delta))
+                __import__("torch").save(trial, tmp)
+                del trial
+                solo = evalv4(ck, f"p2_r{n}_colab_only", ["loops"], f"--data-dir {VAL5B} --r 2")["loops"]["R2"]
+                both = evalv4(tmp, f"p2_r{n}_shared", ["loops"], f"--data-dir {VAL5B} --r 2")["loops"]["R2"]
+                os.remove(tmp)
+                ds["check"] = dict(round=n, val_colab_only=solo, val_shared=both, ok=both <= solo * 1.002)
+                log("SHARED PHASE 2 CHECK", json.dumps(ds["check"]))
+                if not ds["check"]["ok"]:
+                    ds["on"] = False
+                    D.stop()
+                    save_state(st)
+                    continue                   # this round keeps the Colab replica's own weights
+                ds["validated"] = True
+            D.commit(n, base, ckd, delta, used, ck)
+            del base, ckd, delta
+            ds["round"], ds["round_step"] = n + 1, after
+            ds["local_tokens"] += used.get("local", 0)
+            ds["rounds"].append(dict(round=n, **used))
+            save_state(st)
+            log(f"phase 2 round {n} merged: {json.dumps(used)}")
+            if res == "done":
+                break
+        D.stop()
+
     # 2. Phase 2: knowledge, code, math at 4k (stable LR, continues the adopted arm). If the local
     # control arm is still running, Phase 2 starts speculatively from the package arm so the Colab
     # GPU never idles; if Gate 1 then picks the control arm, that start is discarded and redone.
@@ -534,6 +629,7 @@ def main():
         start = V3_STEP + n1
         n2 = plan["p2"] // TOK_STEP
         b, a = batch_for(4096, p0, 16)
+        p2_kw = dict(seq=4096, batch=b, accum=a, mix=MIX_P2, sched_start=V3_STEP, p0=p0, eval_every=500)
         while True:
             arm = gate1() if ctrl_ready() else "pkg"
             spec = not done(st, "gate1")
@@ -543,23 +639,21 @@ def main():
             st["p2_from"] = arm
             save_state(st)
             fork_run(f"{RUNS}/p1_{arm}", run)
-            status(f"phase 2: {n2} steps ({n2 * TOK_STEP / 1e9:.2f}B tokens) at 4k from arm {arm}"
-                   + (" (speculative: local control arm still running)" if spec else ""))
-
-            def poll():
-                if done(st, "gate1") or not ctrl_ready():
-                    return False
-                return gate1() != arm          # the gate went the other way: stop and restart
-            res = train(run, steps=start + n2, seq=4096, batch=b, accum=a, mix=MIX_P2,
-                        sched_start=V3_STEP, p0=p0, eval_every=500, poll=poll if spec else None)
-            if res == "done":
-                if not done(st, "gate1"):      # finished before the local arm reported: wait for it
-                    while not ctrl_ready():
-                        status("phase 2 done; waiting for the local Phase 1 control arm (Gate 1)")
-                        time.sleep(120)
-                    if gate1() != arm:
-                        continue
+            if spec:
+                # until the local control arm reports, Phase 2 runs speculatively from the package arm;
+                # once it reports, the trainer checkpoints and stops, and the loop re-decides the arm
+                status(f"phase 2: {n2} steps ({n2 * TOK_STEP / 1e9:.2f}B tokens) at 4k from arm {arm} "
+                       "(speculative: local control arm still running)")
+                if train(run, steps=start + n2, poll=ctrl_ready, **p2_kw) == "stopped":
+                    continue
+                while not ctrl_ready():
+                    status("phase 2 done; waiting for the local Phase 1 control arm (Gate 1)")
+                    time.sleep(120)
+                if gate1() != arm:
+                    continue
                 break
+            p2_rounds(run, arm, start, n2, p2_kw)
+            break
         shutil.copy(f"{run}/ckpt.pt", f"{RUNS}/p2_predecay.pt")      # V4.x continues from here
         r = evalv4(f"{run}/ckpt.pt", "v4_p2", ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
         finish(st, "p2", steps=n2, probes=r["probes"], loops=r["loops"])
