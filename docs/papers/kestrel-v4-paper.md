@@ -1,4 +1,4 @@
-# Kestrel-Nano V4: A Design Proposal for Gated Looping, 32k Context and Encoder-Free Vision Within a ~157M-Parameter Budget
+# Kestrel-Nano V4: A Design Proposal for Gated Looping and Longer Context Within a ~157M-Parameter Budget
 
 **MalxTech** · Project Kestrel · 2026-12-07 · design/proposal paper
 
@@ -9,6 +9,9 @@
 > nothing described here will be trained or run until the project owner says go, and all compute
 > will run on Google Colab, none on the local PC. Companion documents: the research survey
 > [docs/13](../13-v4-research.md) and the plan [docs/14](../14-v4-plan.md).
+> **Decision 2026-12-07:** vision is dropped from V4 except a ~3-unit feasibility smoke test inside
+> Phase 1; V4 ships text-only (~157.3M parameters) and vision moves to V4.x. The earlier plan (a
+> "vision joint" phase and a shipped vision stem) is superseded and is not described further here.
 
 ---
 
@@ -21,15 +24,16 @@ Three releases (V1–V3, October–November 2026) brought it to 4.76B pretrainin
 per parameter), validation loss 1.5976 (val_mean), 48.3% loosely scored chat fact accuracy, and a
 4,096-token context. They also produced clear negatives: multi-token prediction lost on 10 of 10
 domains, UltraFeedback DPO cut fact accuracy from 48.3% to 38.3%, and running the looped core three
-times never beat running it twice. This paper proposes V4, which keeps the parameter budget within
-~1.5% (2.32M added, ~159.5M total) and targets four capabilities: (1) a looped core that works as a
+times never beat running it twice. This paper proposes V4, which adds ~0.1M parameters (105,714,
++0.07%, ~157.3M total) and targets three capabilities: (1) a looped core that works as a
 quality dial, via a GLM-5.4-style gated residual write, input re-injection, loop-index embeddings and
 R ∈ {1,…,4}; (2) longer context (target 16k reliable, trained to 32k), via NoPE with log-length logit scaling in the attention layers and
-training at 16k then 32k; (3) image input in the same dense model, via an encoder-free two-conv
-patch stem (~2.2M parameters) with training-only SigLIP2 feature distillation; and (4) tool calls in
-one fixed format. By the project owner's decision, all of V4 is trained within a fixed budget of
-249 Colab compute units on a G4 runtime (~25 GPU-hours). This buys ~1.5B new tokens (~1.8e18 FLOPs)
-in six gated phases, for ~6.2B cumulative tokens. That is about one-sixth of the ~8.2–8.7B-token
+training at 16k then 32k; and (3) tool calls in one fixed format. V4 ships text-only. Image input
+(an encoder-free two-conv patch stem with training-only SigLIP2 feature distillation, one shared
+model) is reduced to a ~3-unit feasibility smoke test inside the pilot and deferred to V4.x, by the
+project owner's decision of 2026-12-07. All of V4 is trained within a fixed budget of
+249 Colab compute units on a G4 runtime (~25 GPU-hours). This buys ~1.47B new tokens (~1.8e18 FLOPs)
+in five gated phases, for ~6.1B cumulative tokens. That is about one-sixth of the ~8.2–8.7B-token
 (~1,400-unit) plan the research supports, which is deferred to V4.x. V4 has not been trained. We
 state expected outcomes as falsifiable hypotheses with pre-registered go/no-go gates.
 
@@ -44,24 +48,28 @@ depth through a looped core, and keeps a sparse memory that can learn after rele
 established the mechanism and released a working model. They also showed where the ceiling is:
 at 157M parameters, knowledge stays thin and val-loss gains did not move chat facts.
 
-The project owner set four goals for V4 under hard constraints: keep ~157M parameters; keep one
-densely shared model for text and images (early fusion, no separate vision tower); keep CPU
-inference in the C# engine; train only on Colab, within the 249 compute units available at the
-start (December 2026), on a G4 runtime. A size increase of ~1.5% (to ~159.5M) was accepted. The goals are
-better reasoning per token through looping, much longer context, image understanding, and more
-and better training tokens for code and tool use.
+The project owner set goals for V4 under hard constraints: keep ~157M parameters; keep one
+densely shared model for text and images (early fusion, no separate vision tower; this now
+governs the V4.x vision work); keep CPU inference in the C# engine; train only on Colab, within the
+249 compute units available at the start (December 2026), on a G4 runtime. A size increase of up to
+~1.5% was accepted; text-only V4 uses +0.07% (~157.3M). The goals are better reasoning per token
+through looping, much longer context, and more and better training tokens for code and tool use.
+Image understanding was a goal until 2026-12-07, when the owner dropped it from V4 except a ~3-unit
+feasibility smoke test: 0.13B multimodal tokens, all the 249-unit cap allowed, would be ~1/8 of the
+~1B at which encoder-free models learned general image content [20]. Vision moves to V4.x.
 
 This paper makes four contributions, all of them design work:
 
 1. An audit of V1–V3 that separates measured results from plans and corrects four premises in the
    research brief (§2.5).
-2. A V4 architecture that adds 2.32M parameters (+1.48%) and starts at (or within a sigmoid
+2. A V4 architecture that adds 105,714 shipped parameters (+0.07%) and starts at (or within a sigmoid
    gate's σ(+5) ≈ 0.993 of) V3's function for every text-path change except the position-scheme
-   switch (§4).
+   switch (§4), plus the encoder-free vision design for V4.x (§4.5).
 3. A phased training plan with explicit token budgets, compute estimates and go/no-go gates,
-   including a text-only release point if vision fails (§5).
+   including a vision feasibility smoke test that informs V4.x before it spends on vision (§5).
 4. An evaluation protocol that fills Kestrel's missing measurements: in-context retrieval at any
-   length, vision, and tool use (§6), with expected outcomes stated as hypotheses (§7).
+   length and tool use, plus the vision smoke-test metrics (§6), with expected outcomes stated as
+   hypotheses (§7).
 
 ---
 
@@ -268,8 +276,8 @@ parameter below ~1B [66]; MoE trades total for active parameters.
 
 **Position of this work.** Kestrel already has the shape the 2026 labs converged on (GLA-type
 hybrid, looped middle, lookup memory). V4 is an attempt to close the narrower gaps (loop
-stabilization, position scheme, token count) and to test encoder-free vision at a scale no
-published work covers.
+stabilization, position scheme, token count). It also runs a small feasibility check of encoder-free
+vision at a scale no published work covers, ahead of a V4.x vision run.
 
 ---
 
@@ -289,16 +297,18 @@ from the V3 base checkpoint. The added parameters (arithmetic at d = 640, 10 hea
 | value-residual λ (5 × 2) | 10 |
 | Canon depthwise convs, k = 4, 25 sites (25 × 2,560) | 64,000 |
 | learned per-head log-length scales (5 × 10) | 50 |
-| patch stem conv1, 16×16×3 → 640 (+bias) | 492,160 |
-| patch stem conv2, 2×2, 640 → 640 (+bias) | 1,639,040 |
-| 2-D row/column embeddings (128 × 640) | 81,920 |
-| image tokens `<img>`, `</img>`, `<row_end>` | 1,920 |
 | tool tokens (4) | 2,560 |
-| **total** | **2,320,754 (+1.48%) → ~159.5M** |
+| **shipped total** (loop 7,044 + attention retrofits 96,110 + tool tokens 2,560) | **105,714 (+0.07%) → ~157.3M** |
+| patch stem conv1, 16×16×3 → 640 (+bias) (smoke test only, not exported) | 492,160 |
+| patch stem conv2, 2×2, 640 → 640 (+bias) (smoke test only, not exported) | 1,639,040 |
+| 2-D row/column embeddings (128 × 640) (smoke test only, not exported) | 81,920 |
+| image tokens `<img>`, `</img>`, `<row_end>` (smoke test only, not exported) | 1,920 |
+| vision stem subtotal (smoke test only, not exported) | 2,215,040 |
 
-The distillation head and the SigLIP2 teacher are training-only and not exported. An exactly
-157.2M variant (PKM 128² → 121² slots per site, −2,231,040) exists but is not the default, because it
-breaks the PKM warm start and re-opens Roost.
+The vision stem is used only in the Phase 1 smoke run (§5.1) and is not exported; the distillation
+head and the SigLIP2 teacher are training-only as well. With vision out of V4, the shipped model
+stays within ~0.1M of V3, so the PKM-shrink variant once kept for an exactly 157.2M model is not
+needed.
 
 ### 4.2 Gated loop updates, input re-injection, loop-index embedding, R range
 
@@ -348,7 +358,13 @@ All three are adopted only if the Phase 1 "attention package" arm beats seed noi
 regression; following Canon 4.2's warning [62], the judgment uses synthetic probes and seed-
 controlled loss, not benchmark noise.
 
-### 4.5 Encoder-free vision stem
+### 4.5 Encoder-free vision stem (V4.x design; smoke test only in V4)
+
+This is the design for V4.x. V4 runs only a feasibility smoke test of it (§5.1, Phase 1): the patch
+stem, the 2-D embeddings and training-only SigLIP2 distillation, trained for ~20M tokens on the
+retrofit-package arm. Its purpose is to tell whether the encoder-free design learns anything on this
+GLA + looped backbone before V4.x spends ~150 G4 units (estimate) on ~1B multimodal tokens. The
+stem is not exported; document mode, the PKM ablation and the fallback ladder are V4.x work.
 
 - **Stem** (NEO-style [23]): conv 16×16, stride 16, 3 → 640; GELU; conv 2×2, stride 2, 640 → 640. One
   token per 32×32 px: 144 tokens at 384², 256 per 512² tile. Document mode uses 512² tiles plus a 256²
@@ -401,26 +417,29 @@ does not grow.
 | phase | work | new tokens | G4 units | gate |
 |---|---|---|---|---|
 | 0 Measure | G4 throughput/memory at seq 4k/16k/32k ± partial checkpointing; FLA-kernel trial (adopted only if ≥10% more tokens/unit with loss and logit parity); V3 baselines (passkey/NIAH/MQAR 1k–4k, R = 1–4 sweep, HellaSwag/ARC/PIQA, closed-book known/unknown, BFCL subset, PKM-off) | 0 | 8 | measured rates replace planning numbers |
-| data prep | download/tokenize on a CPU runtime; SigLIP2-B teacher features on the G4 | 0 | 5 | shards complete |
-| 1 Smoke pilot | control vs full retrofit package, ~75M tokens each from V3; ~20M-token vision smoke run | ~0.17B | 24 | package within +0.3% val_mean of control, better on synthetic probes, R3 < R2; vision distillation loss falls |
+| data prep | download/tokenize on a CPU runtime; small SigLIP2-B feature cache for the smoke test only | 0 | 4 | shards complete |
+| 1 Smoke pilot | control vs full retrofit package, ~75M tokens each from V3; plus the ~20M-token vision smoke run (patch stem + 2-D embeddings + SigLIP2 distillation on the package arm; not exported) | ~0.17B | 24 | package within +0.3% val_mean of control, better on synthetic probes, R3 < R2. Vision smoke (informs V4.x only): distillation loss falls and VIG-global > 0 / captions beat a text-only baseline |
 | 2 Knowledge, code, tools | quality mix at seq 4k; keep pre-decay checkpoint | ~0.80B | 108 | val_mean improves each 0.2B; no domain regression |
-| 3 Vision joint (experimental) | ≥ 50% text; captions, FineVision QA, interleaved; distillation on | ~0.13B | 20 | text regression ≤ 1%; CIDEr above text-only, else vision is dropped from V4 |
-| 4 Long context | NoPE+log vs RoPE-ABF A/B (2 × 25M at 8k); 0.17B at 16k; 0.08B at 32k | ~0.30B | 59 | NIAH-single ≥ 90% at 16k; 32k reported; short regression ≤ 1–2% |
-| 5 Decay, SFT, release | 0.05B decay; SFT with calibrated refusals, tool traces; Roost re-teach; GGUF; parity | ~0.08B | 11 | V3 chat counters no worse; BFCL simple/parallel and When2Call improve; f16 parity |
+| 3 Long context | NoPE+log vs RoPE-ABF A/B (2 × 25M at 8k); ~0.24B at 16k; ~0.13B at 32k | ~0.42B | 80 | NIAH-single ≥ 90% at 16k; 32k reported; short regression ≤ 1–2% |
+| 4 Decay, SFT, release | 0.05B decay; SFT with calibrated refusals, tool traces; Roost re-teach; GGUF; parity | ~0.08B | 11 | V3 chat counters no worse; BFCL simple/parallel and When2Call improve; f16 parity |
 | evals + reserve | | — | 14 | |
-| total | | ~1.48B (~1.4B in the final model) | **249** | ~25 G4-hours |
+| total | | ~1.47B (~1.4B in the final model) | **249** | ~25 G4-hours |
 
 The G4 estimates assume ~135 units per 1B tokens at seq 4k (including evals and Drive saves), with
-contingency multipliers of ×1.35 at 16k, ×1.6 at 32k and ×1.1 for image tokens. Cumulative tokens at
-the end: ~6.2B (4.76B + ~1.4B), about 39 per parameter.
+contingency multipliers of ×1.35 at 16k, ×1.6 at 32k and ×1.1 for image tokens (smoke run only).
+Cumulative tokens at the end: ~6.1B (4.76B + ~1.4B), about 39 per parameter.
 
 **Consequences of the cap.**
 - **Knowledge:** the new-token count is close to V3 step 4's 1.49B, which lowered val_mean by 2.3%
   but did not move chat fact accuracy.
-- **Long context:** 0.30B tokens is below the 0.5–5B used in the literature [30, 34], so the target
-  is 16k, with 32k reported only.
-- **Vision:** 0.13B multimodal tokens is far below the ~1B at which encoder-free models learned
-  general image content [20], so vision is experimental and gated.
+- **Long context:** 0.42B tokens is ~85% of the 0.5B lower bound used in the literature [30, 34], so
+  the target remains 16k reliable, with 32k reported only.
+- **Vision:** a 20-unit vision phase would have bought ~0.13B multimodal tokens, ~1/8 of the ~1B at
+  which encoder-free models learned general image content [20]; the result was expected to be too
+  weak to ship. V4 therefore ships text-only and keeps only the ~3-unit smoke test. Vision moves to
+  V4.x with ~1B multimodal tokens (~150 G4 units, estimate), the same design (patch stem, SigLIP2
+  distillation, one shared model) and the fallback ladder. The freed units (the vision phase's 20
+  and ~1 of teacher precompute) go to long context, which rises from 59 to 80 units.
 - **Pilot:** a single combined pilot cannot attribute gains to individual retrofits.
 - **Deferred:** the unconstrained plan (~8.2–8.7B new tokens, ~1,400 G4 units, ~13B cumulative)
   becomes the V4.x continuation from the Phase 2 pre-decay checkpoint.
@@ -430,10 +449,9 @@ the end: ~6.2B (4.76B + ~1.4B), about 39 per parameter.
 | phase | mixture (starting point, adapted from [40, 46, 33, 25]; not Kestrel-validated) |
 |---|---|
 | 2 | edu web (FineWeb-Edu top tiers + DCLM 60/40) 35%; synthetic QA/rephrased web (Nemotron-CC HQ, Ultra-FineWeb-L3) 15%; Cosmopedia v2 8%; code (Stack-Edu, Python-Edu) 25%; FineMath 8%; Wikipedia 5%; replay 4% |
-| 3 | ≥ 50% text, ~30% captions and OCR-heavy captions, ~10% interleaved, ~10% FineVision QA |
-| 4 | ~60% long documents (per-repo code, books, long web/arXiv), ~38% short quality data, ~2% synthetic recall (MQAR, key-value, copy); cross-document masking; GLA state reset at document boundaries |
-| 5 anneal | FineWeb-Edu ≥ 4 + Ultra-FineWeb-L3 QA 30%; Stack-Edu Python + OpenCoder anneal 25%; Cosmopedia + Wikipedia 15%; instruction/tool/code-exec formats 15%; FineMath-4+ 10%; replay 5% |
-| 5 SFT | V3 SFT mix + refusals built from V4-base's own closed-book errors [52] + removal of facts the base cannot answer [53] + tool and code-exec traces + FineVision subsample (completion-only loss) |
+| 3 | ~60% long documents (per-repo code, books, long web/arXiv), ~38% short quality data, ~2% synthetic recall (MQAR, key-value, copy); cross-document masking; GLA state reset at document boundaries |
+| 4 anneal | FineWeb-Edu ≥ 4 + Ultra-FineWeb-L3 QA 30%; Stack-Edu Python + OpenCoder anneal 25%; Cosmopedia + Wikipedia 15%; instruction/tool/code-exec formats 15%; FineMath-4+ 10%; replay 5% |
+| 4 SFT | V3 SFT mix + refusals built from V4-base's own closed-book errors [52] + removal of facts the base cannot answer [53] + tool and code-exec traces (completion-only loss) |
 
 The warm start re-warms the learning rate with ~5% replay [51]. UltraFeedback DPO is excluded. The
 249-unit budget leaves no room for a preference or RL stage; if one is added in V4.x, it is
@@ -443,7 +461,8 @@ length-controlled SimPO/APO [54, 55].
 
 **Units.** Measured V3 rates give 104–115 units per 1B tokens on an A100. Arithmetic from 22–23.5k
 tok/s at ~10.05 units/hour gives 119–127 on a G4. The project owner fixed the V4 budget at the 249
-units available, all on a G4: ~24.8 G4-hours, or ~1.48B tokens at the plan's 135 units/1B. The G4
+units available, all on a G4: ~24.8 G4-hours, or ~1.47B tokens under the plan's rates (135 units/1B
+at 4k, with the long-context multipliers). The G4
 needs ~20–30% fewer hours per token but costs 13–21% more units per token. The same 249 units on an
 A100 would have bought ~1.6–1.75B tokens. The G4's 96 GB may allow lighter checkpointing, which
 could close that gap; this is unmeasured and is the first thing Phase 0 measures. Faster
@@ -452,11 +471,12 @@ unit with loss and logit parity.
 
 **FLOPs.** Forward cost per token is ≈ (10 + 10R) × ~10.46 MFLOPs per block + ~63 MFLOPs for the tied
 LM head: ~377 MFLOPs at R = 2 and ~403 MFLOPs at mean R = 2.25. Training at ~3× forward is
-~1.21 GFLOP/token, so ~1.48B new tokens is **~1.8e18 FLOPs**, excluding attention-score FLOPs and
+~1.21 GFLOP/token, so ~1.47B new tokens is **~1.8e18 FLOPs**, excluding attention-score FLOPs and
 checkpoint recomputation. At 32k, attention scores add ~42 MFLOPs per attention execution per token
-(~7.8 executions at mean R), comparable to the rest of the forward pass. The whole V4 budget sits
-nearly four orders of magnitude below the ~1e22-FLOP point where encoder-free vision is projected to
-catch up with pretrained encoders [19].
+(~7.8 executions at mean R), comparable to the rest of the forward pass. The ~20M-token vision smoke
+run is ~2.4e16 FLOPs by the same arithmetic, and the planned V4.x vision run (~1B multimodal tokens,
+~1.2e18 FLOPs) would still sit nearly four orders of magnitude below the ~1e22-FLOP point where
+encoder-free vision is projected to catch up with pretrained encoders [19].
 
 ---
 
@@ -465,22 +485,25 @@ catch up with pretrained encoders [19].
 - **Text.** val_mean and per-domain loss at a matched sequence length; two-hop; 3-digit arithmetic;
   distinct-4grams; verbatim copy (memorization, lower is better); HellaSwag, ARC and PIQA against
   SmolLM2-135M; closed-book QA with known/unknown labels.
-- **Looping.** `loop_gain` and math/reasoning/multi-hop at R = 1, 2, 3, 4; per-modality loop gain.
+- **Looping.** `loop_gain` and math/reasoning/multi-hop at R = 1, 2, 3, 4 (per-modality loop gain
+  moves to V4.x).
 - **Synthetic probes** for ablations: MQAR, multi-hop, copy at controlled distances.
 - **Long context.** Passkey; RULER-style NIAH (single, multi-key, multi-value) and variable tracking
   at 4k–64k; BABILong qa1–qa3 at 4k–32k; copy and two-hop at 0.5k–64k; per-position loss as a
   diagnostic only; short-context regression. Evaluated again after SFT, since some long-context
   gains appear only then [33]. (RULER, HELMET and BABILong are named in the notes, but their papers
   were not read for this work; no reference is given for them.)
-- **Vision.** During pretraining: VIG-global and VIG-layout [20] every ~0.5B tokens, COCO Karpathy
-  CIDEr. After SFT: POPE, VQAv2 subset, GQA, TextVQA, ChartQA, DocVQA-val, AI2D, OCRBench and held-out
-  chat-with-image prompts. MMMU is reported but is near chance at this size (SmolVLM-256M: 29.0 [24]).
+- **Vision (smoke test only in V4).** During and at the end of the ~20M-token Phase 1 smoke run:
+  distillation loss, VIG-global and VIG-layout [20], and COCO Karpathy CIDEr against a text-only
+  baseline. The post-SFT vision benchmarks move to V4.x: POPE, VQAv2 subset, GQA, TextVQA, ChartQA,
+  DocVQA-val, AI2D, OCRBench and held-out chat-with-image prompts, with VIG every ~0.5B tokens; MMMU
+  would be reported but is near chance at this size (SmolVLM-256M: 29.0 [24]).
 - **Tool use.** BFCL simple, multiple and parallel AST; When2Call [56]; JSON validity with and
   without constrained decoding. Multi-turn agentic BFCL is out of scope.
 - **Chat.** The V3 counters (`scripts/eval_chat.py`) at temp 0.5, top-p 0.9, top-k 30.
 - **Roost.** Self-facts recall and chat Q&A; frozen-suite regression; the 50-fact benchmark.
-- **CPU speed and parity.** C# engine vs PyTorch at f32/f16/q8_0, at 4k and 32k, R = 1–4, text and
-  image inputs (V3 gate: f16 max |Δlogit| ≤ ~0.017, argmax 100%); decode tok/s at R = 1–4; prefill
+- **CPU speed and parity.** C# engine vs PyTorch at f32/f16/q8_0, at 4k and 32k, R = 1–4, text
+  inputs (image inputs in V4.x, since V4 does not export the stem) (V3 gate: f16 max |Δlogit| ≤ ~0.017, argmax 100%); decode tok/s at R = 1–4; prefill
   time and memory at 4k, 32k and 128k; KV memory (~3.5 KiB/token at R = 2 and ~5.5 KiB/token at R = 4
   at fp16 by arithmetic, i.e. ~112 MiB and ~176 MiB at 32k).
 
@@ -495,10 +518,10 @@ would falsify it.
 |---|---|---|---|---|
 | H1 | The loop package makes R a quality dial at 157M | Huginn's "ignore the state" failure [4]; ELR's gated update and loop-index conditioning remove the one-loop tax [8]; GLM-5.4 needed a gate for stability [1]; Kestrel's R3 ≈ R2 today | loop_gain R3 < R2 and R4 ≤ R3 on reasoning probes; R=1 quality preserved | Phase 1 loop arm gives R3 ≥ R2 |
 | H2 | Looping helps reasoning and multi-hop more than knowledge | ~2 bits/param looped or not [5]; GLM-5.4: +11.3 AIME25, +8.7 GPQA vs +3.4 MMLU-Pro [1] | gains concentrate in two-hop/multi-hop and math probes; closed-book QA moves little | knowledge QA gains exceed reasoning gains |
-| H3 | NoPE + log scaling + 16k/32k training gives reliable single-needle retrieval to 16k | 776M GLA-NoPE hybrid 100% NIAH-SK1 4k–64k [30]; Kimi Linear NoPE 84.3 vs RoPE 78.8 [29]; Stuffed Mamba [32] | NIAH-single ≥ 90% at 16k (32k reported); multi-key weaker; short-context loss within 1–2% | NIAH-single < 90% at 16k after Phase 4, in both A/B arms |
+| H3 | NoPE + log scaling + 16k/32k training gives reliable single-needle retrieval to 16k | 776M GLA-NoPE hybrid 100% NIAH-SK1 4k–64k [30]; Kimi Linear NoPE 84.3 vs RoPE 78.8 [29]; Stuffed Mamba [32] | NIAH-single ≥ 90% at 16k (32k reported); multi-key weaker; short-context loss within 1–2% | NIAH-single < 90% at 16k after Phase 3, in both A/B arms |
 | H4 | More quality tokens lower loss with diminishing returns but move chat facts little | Chinchilla-shaped fits [45]: ~0.15 nats for 4.76B → 10B with dense-transformer constants; V3 step 4 (−2.3% val_mean, facts flat) | val_mean falls each 0.5B in Phase 2; chat facts change little without tools and calibrated refusals | val_mean plateaus early (late-plateau risk at d = 640 [44]) |
-| H5 | Encoder-free vision with ~0.07B image tokens (~2e18 total FLOPs) reaches basic captioning/VQA but weak OCR | early fusion wins from scratch at small scale [18]; encoder-free lags pretrained encoders below ~1e22 FLOPs [19]; layout stays near 0.04–0.07 nats [20] | VIG-global > 0 early; POPE ≥ 70; TextVQA in the 10–30 range (opinion from the notes) | VIG-global ≈ 0 after Phase 1, or POPE < 70 after Phase 5 SFT |
-| H6 | SigLIP2 feature distillation raises layout information | EVE's training-only supervision [27]; the deficit is layout [20] | VIG-layout higher with distillation than without at equal tokens | no VIG-layout difference in the Phase 1 pilot |
+| H5 | Smoke test: the encoder-free stem with SigLIP2 distillation learns some image content on the GLA + looped backbone within ~20M tokens | early fusion wins from scratch at small scale [18]; global image information appears within ~1B tokens in 158M–1.04B encoder-free decoders [20]; encoder-free lags pretrained encoders below ~1e22 FLOPs [19] | distillation loss falls and VIG-global > 0 (or captions beat a text-only baseline) by the end of the Phase 1 smoke run. V4.x expectations, not tested in V4: basic captioning/VQA, weak OCR, POPE ≥ 70, TextVQA in the 10–30 range (opinion from the notes) | VIG-global ≈ 0 at the end of the Phase 1 smoke run |
+| H6 (V4.x) | SigLIP2 feature distillation raises layout information | EVE's training-only supervision [27]; the deficit is layout [20] | VIG-layout higher with distillation than without at equal tokens | no VIG-layout difference in a V4.x with/without-distillation comparison (the V4 smoke run has no no-distillation arm, so it cannot test this) |
 | H7 | One tool format plus constrained decoding gives usable single and parallel calls | 1–1.5B models reach high single-call AST but 15.6–36.0% multi-turn [57, 58]; SmolLM2 dropped tool SFT at 135M [40] | BFCL simple/parallel AST and When2Call improve over V3; JSON validity near 100% with constraints | no BFCL or When2Call improvement over V3 |
 | H8 | The attention retrofits help little on benchmarks but are visible on probes | differences "can all but disappear" at 1.3B/100B tokens [62]; gate, value residual and Canon gains measured at ≥1.7B [59, 60, 62] | small or no benchmark change; possible gains on MQAR and stability | probes and seed-controlled loss show no gain (then they are dropped) |
 | H9 | CPU decode slows with R roughly in proportion to block reads | each loop re-reads ~half the non-embedding, non-PKM weights | R=2 ≈ 1.4–1.5× and R=3 ≈ 1.8–2× the R=1 time per token (estimate from the notes) | measured ratios differ substantially |
@@ -510,14 +533,18 @@ would falsify it.
 - **No V4 evidence exists.** Every V4 number here is a projection. No source tests these components
   on a looped GLA hybrid with PKM at ~150M; looping, n-gram tables and early fusion have no 2026
   evidence at 100–200M.
-- **Compute.** Throughput at 16k–32k and with image tokens is unmeasured; budgets scale with it.
+- **Compute.** Throughput at 16k–32k is unmeasured; budgets scale with it.
   `torch.compile` graph-breaks on the GLA chunk loop, and the only route to more tokens per unit (FLA
   kernels) conflicts with the project's "no custom kernels" rule.
-- **Vision may fail.** At ~2e18 FLOPs with ~0.07B image tokens, encoder-free vision is expected to be weak on layout and OCR.
-  The plan targets captioning and simple VQA, pre-registers a fallback ladder, and keeps a text-only
-  release point. The evidence-backed fallback (frozen SigLIP2-B + projector, +~86M parameters) breaks
-  both user constraints.
-- **Text regression from multimodal training** at 157M, which has little spare capacity.
+- **Vision is deferred, not shown to work.** V4 ships text-only. The ~20M-token smoke run can show
+  whether the encoder-free stem learns anything on this backbone, not whether V4.x vision will be
+  usable; even V4.x's ~1B multimodal tokens (~150 G4 units, estimate) are expected to leave layout
+  and OCR weak [20]. The fallback ladder moves to V4.x; its evidence-backed end (frozen SigLIP2-B +
+  projector, +~86M parameters) breaks both user constraints.
+- **Text regression from multimodal training** at 157M, which has little spare capacity, is a V4.x
+  risk; the V4 smoke run is a branch that is not exported.
+- **Long context** gets ~0.42B tokens, ~85% of the 0.5B lower bound in the literature [30, 34]; 16k
+  may still fall short of the gate.
 - **Knowledge.** More tokens may not move chat facts (they did not in V3 step 4); calibrated refusal
   and tool-backed retrieval are the planned mitigation.
 - **NoPE conversion** of pretrained RoPE layers at this scale is untested; the RoPE-ABF arm is the
@@ -527,7 +554,7 @@ would falsify it.
 - **Roost** must be re-taught and re-validated after any loop or PKM change; the 50-fact benchmark is
   still below its gate.
 - **Data licensing** (Nemotron-CC-v2 is gated; Ultra-FineWeb and the vision datasets were not
-  checked) may force substitutions. Stack-Edu requires a separate download.
+  checked; the latter matter mainly for V4.x) may force substitutions. Stack-Edu requires a separate download.
 - **Secondary sources.** Several 2026 model details come from a curator's gallery or trackers, not
   vendor model cards. GLM-5.4's pass-2 window size (128) is a likely reading of a small figure label.
 - **Operations.** Each new Colab runtime needs a manual Drive-permission click; one V3 disconnect cost
@@ -540,15 +567,17 @@ would falsify it.
 Kestrel-Nano V1–V3 showed that a 157M hybrid with a looped core and product-key memory can be
 trained on a hobby budget, shipped as a native CPU app, and taught facts after release. They also
 showed its limits: thin knowledge at ~30 tokens per parameter, a loop that does not use extra
-depth, and no measured long-context, vision or tool ability. V4, as proposed, addresses the narrow
-gaps the evidence points to: a gate, an anchor and a depth signal for the loop; position bias moved
-out of the retrieval layers and training at 32k; ~8B more quality tokens; one tool format; and an
-encoder-free vision stem that adds ~1.4% parameters, distilled from a teacher that never ships.
-Vision is the one place where the constraints and the evidence pull apart, so it is gated early and
-allowed to fail without sinking the text release. The decisions will rest on capability probes
-(loop gain at R = 3–4, needle retrieval at 32k, visual information gain, tool-call accuracy) rather
-than loss curves, which already decoupled from chat behaviour once at this size. **None of this has
-been trained yet.**
+depth, and no measured long-context, vision or tool ability. V4, as proposed, is a text-only release
+that addresses the narrow gaps the evidence points to: a gate, an anchor and a depth signal for the
+loop; position bias moved out of the retrieval layers and training at 16k–32k; ~1.5B more quality
+tokens (the ~8B the evidence supports is deferred to V4.x); and one tool format, for ~0.1M added
+parameters. Vision is the one place where the constraints and the evidence pull apart. Within 249
+units it would have been too weak to ship, so V4 spends ~3 units on a smoke test of the encoder-free
+stem, distilled from a teacher that never ships, and V4.x takes vision on with ~1B multimodal tokens
+if the smoke test shows the backbone learns anything. The decisions will rest on capability probes
+(loop gain at R = 3–4, needle retrieval at 16k–32k, tool-call accuracy, and visual information gain
+for the smoke test) rather than loss curves, which already decoupled from chat behaviour once at
+this size. **None of this has been trained yet.**
 
 ---
 
