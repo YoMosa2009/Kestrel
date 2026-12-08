@@ -112,7 +112,7 @@ def local_bench(logpath):
     copy_if_needed(f"{DRIVE}/runs/pretrain_v3/ckpt.pt", ck)
     rc, tail = run_logged([PY, "-u", "-m", "kestrel.vramcap", "scripts.bench_v4", "--ckpt", ck,
                            "--data-dir", DATA, "--out", f"{WORK}/phase0_local.json",
-                           "--seqs", "4096,8192", "--no-fla"], logpath)
+                           "--seqs", "4096,8192"], logpath)
     if rc != 0:
         raise RuntimeError(f"local bench failed: {tail[-600:]}")
     shutil.copyfile(f"{WORK}/phase0_local.json", out)
@@ -135,7 +135,15 @@ def run_job(path):
             copy_if_needed(f"{DRIVE}/{rel}", f"{CACHE}/{rel}")
         args = [subst(a) for a in job["args"]]
         if job.get("bench"):
-            d = local_bench(logpath).get(job.get("seq_key", "4096"), {})
+            dec = local_bench(logpath)
+            d = dec.get(job.get("seq_key", "4096"), {})
+            if dec.get("gla_impl") == "fla":          # FLA's Triton kernels passed this GPU's gate
+                if "--arch" in args:
+                    i = args.index("--arch") + 1
+                    args[i] = ",".join(x for x in (args[i], "gla_impl=fla") if x)
+                else:
+                    args += ["--arch", "gla_impl=fla"]
+                info["gla_impl"] = "fla"
             b = int(d.get("batch", 1))
             every = int(d.get("ckpt_every", 1))
             seq = int(job.get("seq_key", "4096"))

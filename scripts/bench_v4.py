@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import time
 
 import torch
@@ -26,6 +27,8 @@ from kestrel.config import KestrelConfig
 from kestrel.model import KestrelModel
 from kestrel.optim import build_optimizers
 from kestrel.train import apply_arch
+
+TOK_STEP = 196_608
 
 PACKAGE = ("loop_gate=1,loop_reinject=1,loop_embed=1,attn_out_gate=1,value_residual=1,canon=1,"
            "r_max=4,r_train_probs=0.2/0.45/0.25/0.1")
@@ -112,6 +115,14 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = True
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     res = {"gpu": torch.cuda.get_device_name(0), "runs": []}
+    prev = []                           # resume: keep finished measurements from an earlier try
+    if os.path.exists(args.out):
+        try:
+            old = json.load(open(args.out))
+            if old.get("gpu") == res["gpu"] and "decision" not in old:
+                prev = old.get("runs", [])
+        except (OSError, ValueError):
+            pass
 
     try:
         import fla  # noqa: F401
@@ -128,9 +139,19 @@ def main():
     for seq in seqs:
         evs = (1, 2, 0) if seq <= 8192 else (1, 2)
         plan += [(seq, start.get(seq, max(1, 65536 // seq)), e, g) for g in gla_opts for e in evs]
+    ladder = (16, 12, 8, 6, 4, 3, 2, 1)   # every size divides the 196,608-token step at 4k-32k
+
+    def smaller(b):
+        return next((x for x in ladder if x < b and (TOK_STEP // seq) % x == 0), 1)
+
     for seq, batch0, every, gla in plan:
+        mine = [r for r in prev if (r["seq"], r["ckpt_every"], r["gla"]) == (seq, every, gla)]
+        if mine and ("tok_s" in mine[-1] or mine[-1]["batch"] == 1):
+            res["runs"] += mine
+            print("  bench (kept)", mine[-1], flush=True)
+            continue
         batch = batch0
-        while True:                     # on OOM halve the micro-batch (a 40 GB A100 needs it)
+        while True:                     # on OOM step the micro-batch down (16, 12, 8, 6, ...)
             rec = dict(seq=seq, batch=batch, ckpt_every=every, gla=gla)
             oom, m = False, None
             free()
@@ -151,7 +172,7 @@ def main():
             json.dump(res, open(args.out, "w"), indent=1)
             if not oom or batch == 1:
                 break
-            batch //= 2
+            batch = smaller(batch)
 
     def best(seq, gla):
         ok = [r for r in res["runs"] if r["seq"] == seq and r["gla"] == gla and "tok_s" in r]
@@ -175,16 +196,22 @@ def main():
             from kestrel.data import CurriculumLoader
             from kestrel.train import parse_mix
             losses = {}
-            for gla in ("torch", "fla"):
-                b4 = best(4096, gla)
-                m, _ = build(ck, PACKAGE, gla, b4["ckpt_every"], device)
-                data = CurriculumLoader(args.data_dir, 4096, 16, device, 7,
-                                        stages=[(1.01, parse_mix("web=1,know=1,code=1"))])
-                r = timed_steps(m, 4096, 16, args.match_steps, device, data=data, seed=7, warm=0)
-                losses[gla] = sum(r["losses"][-30:]) / 30
-                free(m)
-            gate["match_loss_last30"] = losses
-            gate["match"] = abs(losses["fla"] - losses["torch"]) / losses["torch"] <= 0.005
+            bm = min(best(4096, g)["batch"] for g in ("torch", "fla"))   # same data for both kernels
+            gate["match_batch"] = bm
+            try:
+                for gla in ("torch", "fla"):
+                    m, _ = build(ck, PACKAGE, gla, best(4096, gla)["ckpt_every"], device)
+                    data = CurriculumLoader(args.data_dir, 4096, bm, device, 7,
+                                            stages=[(1.01, parse_mix("web=1,know=1,code=1"))])
+                    r = timed_steps(m, 4096, bm, args.match_steps, device, data=data, seed=7, warm=0)
+                    losses[gla] = sum(r["losses"][-30:]) / 30
+                    m = r = None
+                    free()
+                gate["match_loss_last30"] = losses
+                gate["match"] = abs(losses["fla"] - losses["torch"]) / losses["torch"] <= 0.005
+            except Exception as e:
+                gate["match_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                free()
     adopt = have_fla and all(gate[k] for k in ("speed", "match", "parity", "engine"))
     gla = "fla" if adopt else "torch"
     decision = {"gla_impl": gla, "kernel_gate": gate}
