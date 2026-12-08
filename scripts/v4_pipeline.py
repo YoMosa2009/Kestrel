@@ -32,7 +32,7 @@ V3_BASE = f"{KD}/runs/pretrain_v3/ckpt.pt"
 V3_FINAL = f"{KD}/release_v3/roost-weights.pt"
 V3_STEP = 27540                   # V3 base: 19,940 + 7,600 steps
 UNITS_PER_HOUR = 10.05            # G4, HANDOFF.md §5; set from the GPU in main()
-UNITS_PER_HOUR_BY_GPU = {"A100": 6.7, "RTX PRO 6000": 10.05, "H100": 13.0}   # HANDOFF.md §5
+UNITS_PER_HOUR_BY_GPU = {"A100": 6.7, "RTX PRO 6000": 10.05, "H100": 13.0, "L4": 2.0}  # A100/G4: HANDOFF.md §5; L4: estimate, pass --units-per-hour
 TOK_STEP = 196_608                # tokens per optimizer step in every phase (V3's)
 
 PACKAGE = ("loop_gate=1,loop_reinject=1,loop_embed=1,attn_out_gate=1,value_residual=1,canon=1,"
@@ -304,11 +304,15 @@ def main():
     ap.add_argument("--units-left", type=float, required=True,
                     help="Colab compute units left when this session started (Resources panel)")
     ap.add_argument("--stop-after", default=None, help="stage name to stop after (debug)")
+    ap.add_argument("--units-per-hour", type=float, default=None,
+                    help="measured Colab rate for this GPU (Resources panel); overrides the table")
+    ap.add_argument("--replan", action="store_true", help="recompute the token plan")
     args = ap.parse_args()
     global UNITS_PER_HOUR
     import torch
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else ""
-    UNITS_PER_HOUR = next((v for k, v in UNITS_PER_HOUR_BY_GPU.items() if k in gpu), UNITS_PER_HOUR)
+    UNITS_PER_HOUR = args.units_per_hour or next(
+        (v for k, v in UNITS_PER_HOUR_BY_GPU.items() if k in gpu), UNITS_PER_HOUR)
     log(f"GPU {gpu}: planning at {UNITS_PER_HOUR} units/hour")
     for d in (V4, RUNS, EV, LOGS, DSV4, LOCAL, DATA, NEW):
         os.makedirs(d, exist_ok=True)
@@ -346,7 +350,7 @@ def main():
     p0 = st["phase0"]["decision"]
     if p0.get("gla_impl") == "fla":
         sh("pip -q install --no-deps flash-linear-attention einops", check=False)
-    if "plan" not in st:
+    if "plan" not in st or args.replan:
         st["plan"] = plan_tokens(st, args.units_left - 4, p0)
         save_state(st)
     plan = st["plan"]
