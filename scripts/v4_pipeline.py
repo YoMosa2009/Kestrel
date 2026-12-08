@@ -1,0 +1,563 @@
+"""Kestrel V4 end to end on one Colab G4 (docs/14 §5): every phase, its gate, and the export.
+
+Resumable: each stage records itself in $KD/v4/state.json when it finishes, and every training
+run resumes from its own checkpoint, so after a disconnect the notebook just starts this again.
+Gates are the pre-registered rules of docs/14 §5, applied automatically and logged.
+
+    python -u -m scripts.v4_pipeline --units-left 249 2>&1 | tee -a $KD/v4/logs/pipeline.log
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+KD = "/content/drive/MyDrive/Kestrel"
+V4 = f"{KD}/v4"
+RUNS = f"{V4}/runs"
+EV = f"{V4}/evals"
+LOGS = f"{V4}/logs"
+DSV4 = f"{KD}/datasets/v4"
+LOCAL = "/content/v4"
+DATA = f"{LOCAL}/data"            # every domain, symlinked
+VAL5B = f"{LOCAL}/val5b"          # data_5b val shards only: the suite behind every V1-V3 number
+NEW = f"{LOCAL}/new"              # this runtime's prepare_v4 output
+V3_BASE = f"{KD}/runs/pretrain_v3/ckpt.pt"
+V3_FINAL = f"{KD}/release_v3/roost-weights.pt"
+V3_STEP = 27540                   # V3 base: 19,940 + 7,600 steps
+UNITS_PER_HOUR = 10.05            # G4, HANDOFF.md §5
+TOK_STEP = 196_608                # tokens per optimizer step in every phase (V3's)
+
+PACKAGE = ("loop_gate=1,loop_reinject=1,loop_embed=1,attn_out_gate=1,value_residual=1,canon=1,"
+           "r_max=4,r_train_probs=0.2/0.45/0.25/0.1")
+MIX_P1 = "qknow=33,qweb=23,qmath=12,qcode=7,code=8,inst=6,cli=3,repo=3,tool=3,docs=1,sec=1"
+MIX_P2 = ("v4web=21,v4ufw=14,v4cos=23,v4py=12.5,v4code=12.5,v4math=8,v4wiki=5,"
+          "qknow=1,qweb=1,code=0.5,inst=0.5,tool=0.5,cli=0.5")
+MIX_P3 = ("lbook=35,larx=20,lsyn=3,v4web=10,v4cos=8,v4py=6,v4code=5,v4math=4,v4wiki=3,"
+          "qknow=3,inst=2,tool=1")
+MIX_P4 = ("v4web=16,v4ufw=10,v4py=14,v4code=9,v4cos=10,v4wiki=5,sftmix=15,v4math=9,"
+          "lbook=4,larx=3,qknow=2,inst=1,tool=1,lsyn=1")
+PREP_GROUPS = [["v4web", "v4ufw"], ["v4cos", "v4math", "v4wiki"], ["v4py"], ["v4code"],
+               ["lbook", "larx", "lsyn"]]
+PHASE2_TAGS = ["v4web", "v4ufw", "v4cos", "v4math", "v4wiki", "v4py", "v4code"]
+PHASE3_TAGS = ["lbook", "larx", "lsyn"]
+
+T0 = time.time()
+
+
+# ------------------------------------------------------------------ plumbing
+
+def log(*a):
+    print(time.strftime("[%m-%d %H:%M:%S]"), *a, flush=True)
+
+
+def load_state():
+    p = f"{V4}/state.json"
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def save_state(st):
+    p = f"{V4}/state.json"
+    json.dump(st, open(p + ".tmp", "w"), indent=1)
+    os.replace(p + ".tmp", p)
+
+
+def status(msg):
+    with open(f"{V4}/status.txt", "w") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {msg}\n")
+    log("STATUS", msg)
+
+
+def sh(cmd, logname=None, check=True, env=None):
+    """Run a command, streaming its output to stdout and (optionally) a log on Drive."""
+    log("$", cmd if isinstance(cmd, str) else " ".join(cmd))
+    lf = open(f"{LOGS}/{logname}", "a") if logname else None
+    p = subprocess.Popen(cmd, shell=isinstance(cmd, str), stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, bufsize=1,
+                         env={**os.environ, **(env or {})})
+    tail = []
+    for line in p.stdout:
+        sys.stdout.write(line)
+        if lf:
+            lf.write(line); lf.flush()
+        tail = (tail + [line])[-40:]
+    p.wait()
+    if lf:
+        lf.close()
+    if check and p.returncode != 0:
+        raise RuntimeError(f"command failed ({p.returncode}): {''.join(tail)[-1500:]}")
+    return p.returncode, "".join(tail)
+
+
+def git_pull():
+    subprocess.run("git pull -q", shell=True)
+
+
+def done(st, key):
+    return st.get(key, {}).get("done", False)
+
+
+def finish(st, key, **info):
+    st[key] = {"done": True, "at": time.strftime("%Y-%m-%d %H:%M"),
+               "hours_this_session": round((time.time() - T0) / 3600, 2), **info}
+    save_state(st)
+
+
+def run_finished(run):
+    p = f"{run}/status.json"
+    return os.path.exists(p) and json.load(open(p)).get("state") == "done"
+
+
+def ck_step(path):
+    import torch
+    return int(torch.load(path, map_location="cpu", weights_only=False, mmap=True)["step"])
+
+
+# ------------------------------------------------------------------ data
+
+def link_dir(src, dst, pattern="*.bin"):
+    os.makedirs(dst, exist_ok=True)
+    for f in glob.glob(f"{src}/{pattern}"):
+        t = f"{dst}/{os.path.basename(f)}"
+        if not os.path.lexists(t):
+            os.symlink(f, t)
+
+
+def copy_local(src, dst):
+    os.makedirs(dst, exist_ok=True)
+    for f in sorted(glob.glob(f"{src}/*.bin")):
+        out = f"{dst}/{os.path.basename(f)}"
+        if not os.path.exists(out) or os.path.getsize(out) != os.path.getsize(f):
+            shutil.copy(f, out)
+
+
+def ensure_base_data():
+    t = time.time()
+    copy_local(f"{KD}/datasets/corpus-5b", f"{LOCAL}/data_5b")
+    copy_local(f"{KD}/datasets/quality_v3", f"{LOCAL}/data_q")
+    link_dir(f"{LOCAL}/data_5b", DATA)
+    link_dir(f"{LOCAL}/data_q", DATA)
+    link_dir(f"{LOCAL}/data_5b", VAL5B, "val*.bin")
+    log(f"base data ready ({time.time() - t:.0f}s)")
+
+
+def tags_done(tags):
+    return [t for t in tags if os.path.exists(f"{DSV4}/done_{t}.json")]
+
+
+def ensure_v4_tags(tags):
+    """Copy finished tags from Drive when this runtime didn't build them; link them in."""
+    os.makedirs(f"{LOCAL}/v4got", exist_ok=True)
+    for t in tags_done(tags):
+        for f in glob.glob(f"{DSV4}/train_{t}_*.bin") + glob.glob(f"{DSV4}/val_{t}.bin"):
+            local = f"{NEW}/{os.path.basename(f)}"
+            if os.path.exists(local) and os.path.getsize(local) == os.path.getsize(f):
+                src = local
+            else:
+                src = f"{LOCAL}/v4got/{os.path.basename(f)}"
+                if not os.path.exists(src) or os.path.getsize(src) != os.path.getsize(f):
+                    shutil.copy(f, src)
+            dst = f"{DATA}/{os.path.basename(f)}"
+            if not os.path.lexists(dst):
+                os.symlink(src, dst)
+
+
+def start_prep():
+    """Data prep runs on this runtime's CPUs in the background while the GPU trains."""
+    procs = []
+    for grp in PREP_GROUPS:
+        todo = [t for t in grp if not os.path.exists(f"{DSV4}/done_{t}.json")]
+        if not todo:
+            continue
+        lf = open(f"{LOGS}/prep_{'_'.join(todo)}.log", "a")
+        procs.append(subprocess.Popen(
+            [sys.executable, "-u", "-m", "scripts.prepare_v4", "--out", NEW, "--sync-dir", DSV4,
+             "--only", *todo], stdout=lf, stderr=subprocess.STDOUT))
+        log(f"prep started: {todo}")
+    if not os.path.exists(f"{DSV4}/sft/manifest.json"):
+        lf = open(f"{LOGS}/prep_sft.log", "a")
+        procs.append(subprocess.Popen(
+            f"{sys.executable} -u -m scripts.prepare_sft_v4 --examples 30000 --seq 16384 "
+            f"--out {LOCAL}/sft && mkdir -p {DSV4}/sft && cp {LOCAL}/sft/*.bin {LOCAL}/sft/*.json* {DSV4}/sft/",
+            shell=True, stdout=lf, stderr=subprocess.STDOUT))
+        log("SFT build started")
+    return procs
+
+
+def wait_tags(tags, what):
+    t = time.time()
+    while len(tags_done(tags)) < len(tags):
+        missing = sorted(set(tags) - set(tags_done(tags)))
+        status(f"waiting for data {missing} before {what} ({(time.time() - t) / 60:.0f} min)")
+        time.sleep(120)
+    ensure_v4_tags(tags)
+
+
+# ------------------------------------------------------------------ training
+
+def train(run, *, steps, seq, batch, accum, mix=None, sft_dir=None, init_from=None, arch="",
+          sched_start=None, warmup=30, decay_frac=0.0, muon=0.005, adamw=0.00075, p0=None,
+          eval_every=500, logname=None):
+    os.makedirs(run, exist_ok=True)
+    if run_finished(run):
+        log(f"{run} already finished")
+        return
+    sk = p0.get(str(seq), {}) if p0 else {}
+    every = sk.get("ckpt_every", 1)
+    cmd = [sys.executable, "-u", "-m", "kestrel.train", "--preset", "nano", "--bf16", "--fused-adam",
+           "--prefetch", "3", "--seq", str(seq), "--batch", str(batch), "--accum", str(accum),
+           "--steps", str(steps), "--warmup", str(warmup), "--decay-frac", str(decay_frac),
+           "--muon-lr", str(muon), "--adamw-lr", str(adamw), "--out", run, "--log-every", "20",
+           "--eval-every", str(eval_every), "--eval-iters", "4", "--ckpt-every", "400",
+           "--ckpt-secs", "2400"]
+    if every > 0:
+        cmd += ["--grad-checkpoint", "--grad-checkpoint-every", str(every)]
+    if p0 and p0.get("gla_impl") == "fla":
+        arch = ",".join(a for a in (arch, "gla_impl=fla") if a)
+    if arch:
+        cmd += ["--arch", arch]
+    if mix:
+        cmd += ["--data-dir", DATA, "--curriculum", "--mix", mix]
+    if sft_dir:
+        cmd += ["--sft-dir", sft_dir]
+    if init_from and not os.path.exists(f"{run}/ckpt.pt"):
+        cmd += ["--init-from", init_from]
+    if sched_start is not None:
+        cmd += ["--schedule-start", str(sched_start)]
+    for attempt in range(3):
+        rc, tail = sh(cmd, logname or os.path.basename(run) + ".log", check=False)
+        if run_finished(run):
+            return
+        log(f"training exited rc={rc} without finishing (attempt {attempt + 1}); retrying from ckpt")
+        time.sleep(30)
+    raise RuntimeError(f"{run} failed 3 times: {tail[-800:]}")
+
+
+def fork_run(src_run, dst_run):
+    """Continue a finished run under a new name (keeps optimizer + loader state)."""
+    os.makedirs(dst_run, exist_ok=True)
+    if not os.path.exists(f"{dst_run}/ckpt.pt"):
+        shutil.copy(f"{src_run}/ckpt.pt", f"{dst_run}/ckpt.pt")
+
+
+def batch_for(seq, p0, default):
+    b = p0.get(str(seq), {}).get("batch") if p0 else None
+    b = b or default
+    return b, max(1, TOK_STEP // (b * seq))
+
+
+def evalv4(ckpt, label, tasks, extra=""):
+    sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {ckpt} --label {label} --out {EV}/v4_suite.json "
+       f"--tasks {' '.join(tasks)} {extra}", "evals.log")
+    return json.load(open(f"{EV}/v4_suite.json"))[label]
+
+
+# ------------------------------------------------------------------ budget
+
+def plan_tokens(st, units_left, p0):
+    """Fit Phases 1-4 into the units left (docs/14 §5): measured tok/s replaces estimates;
+    if the cost is over, Phase 2 and the 16k/32k stages shrink; if under, they grow
+    (Phase 2 up to x1.3, 16k up to x1.3)."""
+    def cost(tokens, seq):
+        tps = p0.get(str(seq), {}).get("tok_s") or p0.get("4096", {}).get("tok_s", 22000) * {
+            8192: 0.9, 16384: 0.75, 32768: 0.6}.get(seq, 1.0)
+        return tokens / (tps / 1.08) / 3600 * UNITS_PER_HOUR      # 8% for evals + saves
+    base = dict(p1=75e6, p2=0.80e9, ab=25e6, p16=0.24e9, p32=0.13e9, p4=0.05e9, sft=35e6)
+    fixed = 2 + 1.5 + 3 + 2 + 1.5 + 8           # arm evals, A/B evals, final evals, roost+export, smoke, reserve
+    def total(t):
+        return (cost(2 * t["p1"], 4096) + cost(t["p2"], 4096) + cost(2 * t["ab"], 8192)
+                + cost(t["p16"], 16384) + cost(t["p32"], 32768) + cost(t["p4"], 16384)
+                + cost(t["sft"], 16384))
+    avail = units_left - fixed
+    t = dict(base)
+    over = total(t) - avail
+    if over > 0:
+        k = 1.0
+        while total(t) > avail and k > 0.3:
+            k -= 0.02
+            t["p2"], t["p16"], t["p32"] = base["p2"] * k, base["p16"] * k, base["p32"] * max(k, 0.5)
+    else:
+        for _ in range(30):
+            n = dict(t)
+            n["p2"] = min(base["p2"] * 1.3, t["p2"] * 1.02)
+            n["p16"] = min(base["p16"] * 1.3, t["p16"] * 1.02)
+            if total(n) > avail or n == t:
+                break
+            t = n
+    t = {k: int(v) for k, v in t.items()}
+    t["est_units"] = round(total(t) + fixed, 1)
+    t["units_left_at_plan"] = units_left
+    return t
+
+
+# ------------------------------------------------------------------ main
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--units-left", type=float, required=True,
+                    help="Colab compute units left when this session started (Resources panel)")
+    ap.add_argument("--stop-after", default=None, help="stage name to stop after (debug)")
+    args = ap.parse_args()
+    for d in (V4, RUNS, EV, LOGS, DSV4, LOCAL, DATA, NEW):
+        os.makedirs(d, exist_ok=True)
+    st = load_state()
+    st.setdefault("sessions", []).append({"start": time.strftime("%Y-%m-%d %H:%M"),
+                                          "units_left": args.units_left})
+    save_state(st)
+
+    def stop_here(name):
+        if args.stop_after == name:
+            log(f"--stop-after {name}")
+            sys.exit(0)
+
+    # 0. tests on CPU, before any GPU time is spent
+    if not done(st, "tests"):
+        status("tests")
+        rc, out = sh(f"{sys.executable} -m scripts.test_v4", "tests.log", check=False,
+                     env={"CUDA_VISIBLE_DEVICES": ""})
+        if "V4_TEST_OK" not in out:
+            raise SystemExit("V4 tests failed - see logs/tests.log")
+        finish(st, "tests")
+    stop_here("tests")
+
+    procs = start_prep()
+    ensure_base_data()
+    ensure_v4_tags(PHASE2_TAGS + PHASE3_TAGS)
+
+    # 0. Phase 0: measure, kernel gate
+    if not done(st, "phase0"):
+        status("phase 0: G4 throughput matrix + kernel gate")
+        sh("pip -q install --no-deps flash-linear-attention einops", "phase0.log", check=False)
+        sh(f"{sys.executable} -u -m scripts.bench_v4 --ckpt {V3_BASE} --data-dir {DATA} "
+           f"--out {EV}/phase0.json", "phase0.log")
+        finish(st, "phase0", decision=json.load(open(f"{EV}/phase0.json"))["decision"])
+    p0 = st["phase0"]["decision"]
+    if p0.get("gla_impl") == "fla":
+        sh("pip -q install --no-deps flash-linear-attention einops", check=False)
+    if "plan" not in st:
+        st["plan"] = plan_tokens(st, args.units_left - 4, p0)
+        save_state(st)
+    plan = st["plan"]
+    log("plan", json.dumps(plan))
+    stop_here("phase0")
+
+    # 0b. V3 baselines on the same suite
+    if not done(st, "baseline_v3"):
+        status("V3 baselines")
+        evalv4(V3_BASE, "v3_base", ["bench", "probes", "loops", "niah"], f"--data-dir {VAL5B}")
+        v3f = V3_FINAL if os.path.exists(V3_FINAL) else f"{KD}/runs/sft_v5/ckpt.pt"
+        evalv4(v3f, "v3_final", ["tools", "niah"], "--lengths 1024,4096,8192,16384 --niah-per 6")
+        finish(st, "baseline_v3")
+
+    # 1. Phase 1: control vs retrofit package, both from V3 base
+    n1 = max(50, plan["p1"] // TOK_STEP)
+    for arm, arch in (("ctrl", ""), ("pkg", PACKAGE)):
+        key = f"p1_{arm}"
+        if not done(st, key):
+            status(f"phase 1 arm {arm}: {n1} steps at 4k")
+            run = f"{RUNS}/{key}"
+            b, a = batch_for(4096, p0, 16)
+            train(run, steps=V3_STEP + n1, seq=4096, batch=b, accum=a, mix=MIX_P1, init_from=V3_BASE,
+                  arch=arch, sched_start=V3_STEP, p0=p0, eval_every=200)
+            r = evalv4(f"{run}/ckpt.pt", key, ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
+            finish(st, key, probes=r["probes"], loops=r["loops"])
+    if not done(st, "gate1"):
+        c, p = st["p1_ctrl"], st["p1_pkg"]
+        vc, vp = c["loops"]["R2"], p["loops"]["R2"]
+        rules = {"val_within_0.3pct": vp <= vc * 1.003,
+                 "probes_not_worse": p["probes"]["mean"] >= c["probes"]["mean"] - 0.01,
+                 "R3_beats_R2": p["loops"]["R3"] < p["loops"]["R2"]}
+        adopt = all(rules.values())
+        finish(st, "gate1", adopt_package=adopt, rules=rules, val_ctrl=vc, val_pkg=vp)
+        log("GATE 1", json.dumps(st["gate1"]))
+    arm = "pkg" if st["gate1"]["adopt_package"] else "ctrl"
+    stop_here("phase1")
+
+    # 1b. vision smoke test (informs V4.x only; skipped if the script is absent or fails)
+    git_pull()
+    if not done(st, "vision_smoke") and os.path.exists("scripts/vision_smoke.py"):
+        status("vision smoke test")
+        rc, out = sh(f"{sys.executable} -u -m scripts.vision_smoke --ckpt {RUNS}/p1_pkg/ckpt.pt "
+                     f"--out {EV}/vision_smoke.json", "vision_smoke.log", check=False)
+        finish(st, "vision_smoke", rc=rc)
+
+    # 2. Phase 2: knowledge, code, math at 4k (stable LR, continues the adopted arm)
+    if not done(st, "p2"):
+        wait_tags(PHASE2_TAGS, "phase 2")
+        run = f"{RUNS}/p2"
+        fork_run(f"{RUNS}/p1_{arm}", run)
+        start = V3_STEP + n1
+        n2 = plan["p2"] // TOK_STEP
+        status(f"phase 2: {n2} steps ({n2 * TOK_STEP / 1e9:.2f}B tokens) at 4k from arm {arm}")
+        b, a = batch_for(4096, p0, 16)
+        train(run, steps=start + n2, seq=4096, batch=b, accum=a, mix=MIX_P2, sched_start=V3_STEP,
+              p0=p0, eval_every=500)
+        shutil.copy(f"{run}/ckpt.pt", f"{RUNS}/p2_predecay.pt")      # V4.x continues from here
+        r = evalv4(f"{run}/ckpt.pt", "v4_p2", ["probes", "loops"], f"--data-dir {VAL5B} --r 2")
+        finish(st, "p2", steps=n2, probes=r["probes"], loops=r["loops"])
+    stop_here("phase2")
+
+    # 3. Phase 3: long context. A/B of the position scheme at 8k, then 16k and 32k.
+    wait_tags(PHASE3_TAGS, "phase 3")
+    p2_end = ck_step(f"{RUNS}/p2/ckpt.pt")
+    nab = max(40, plan["ab"] // TOK_STEP)
+    arms3 = {"nope": "attn_pos=nope,attn_logscale=1,attn_logscale_floor=4096,context_length=8192",
+             "rope": "attn_pos=rope,rope_theta=1000000,rope_scale=1,context_length=8192"}
+    for a3, arch in arms3.items():
+        key = f"p3ab_{a3}"
+        if not done(st, key):
+            status(f"phase 3 A/B arm {a3}: {nab} steps at 8k")
+            run = f"{RUNS}/{key}"
+            b, ac = batch_for(8192, p0, 8)
+            train(run, steps=p2_end + nab, seq=8192, batch=b, accum=ac, mix=MIX_P3,
+                  init_from=f"{RUNS}/p2/ckpt.pt", arch=arch, sched_start=p2_end, warmup=20, p0=p0,
+                  eval_every=10_000)
+            r = evalv4(f"{run}/ckpt.pt", key, ["niah", "loops"],
+                       f"--data-dir {VAL5B} --r 2 --lengths 4096,8192,16384 --niah-per 8")
+            nm = sum(r["niah"][k][L] or 0 for k in ("passkey", "kv") for L in ("8192", "16384")) / 4
+            finish(st, key, niah_mean_8k_16k=round(nm, 3), val_r2=r["loops"]["R2"], niah=r["niah"])
+    if not done(st, "gate3ab"):
+        n, r = st["p3ab_nope"], st["p3ab_rope"]
+        if abs(n["niah_mean_8k_16k"] - r["niah_mean_8k_16k"]) > 0.05:
+            win = "nope" if n["niah_mean_8k_16k"] > r["niah_mean_8k_16k"] else "rope"
+        else:
+            win = "nope" if n["val_r2"] <= r["val_r2"] else "rope"
+        finish(st, "gate3ab", winner=win)
+        log("GATE 3 A/B", json.dumps(st["gate3ab"]))
+    win = st["gate3ab"]["winner"]
+    stop_here("ab")
+
+    if not done(st, "p16"):
+        run = f"{RUNS}/p3_16k"
+        fork_run(f"{RUNS}/p3ab_{win}", run)
+        s0 = ck_step(f"{RUNS}/p3ab_{win}/ckpt.pt")
+        n16 = plan["p16"] // TOK_STEP
+        status(f"phase 3 16k: {n16} steps")
+        b, a = batch_for(16384, p0, 4)
+        train(run, steps=s0 + n16, seq=16384, batch=b, accum=a, mix=MIX_P3, arch="context_length=16384",
+              sched_start=p2_end, p0=p0, eval_every=10_000)
+        finish(st, "p16", steps=n16)
+    if not done(st, "p32"):
+        run = f"{RUNS}/p3_32k"
+        fork_run(f"{RUNS}/p3_16k", run)
+        s0 = ck_step(f"{RUNS}/p3_16k/ckpt.pt")
+        n32 = plan["p32"] // TOK_STEP
+        status(f"phase 3 32k: {n32} steps")
+        b, a = batch_for(32768, p0, 2)
+        train(run, steps=s0 + n32, seq=32768, batch=b, accum=a, mix=MIX_P3, arch="context_length=32768",
+              sched_start=p2_end, p0=p0, eval_every=10_000)
+        r = evalv4(f"{run}/ckpt.pt", "v4_p3", ["niah", "loops"], f"--data-dir {VAL5B} --r 2")
+        finish(st, "p32", steps=n32, niah=r["niah"], val_r2=r["loops"]["R2"])
+    stop_here("phase3")
+
+    # 4. decay (with instruction-format data), SFT, Roost, evals, export
+    while not os.path.exists(f"{DSV4}/sft/manifest.json"):
+        status("waiting for the SFT set")
+        time.sleep(120)
+    os.makedirs(f"{LOCAL}/sft_local", exist_ok=True)
+    for f in glob.glob(f"{DSV4}/sft/*"):
+        out = f"{LOCAL}/sft_local/{os.path.basename(f)}"
+        if not os.path.exists(out):
+            shutil.copy(f, out)
+    if not os.path.lexists(f"{DATA}/train_sftmix_000.bin"):
+        os.symlink(f"{LOCAL}/sft_local/train_tokens.bin", f"{DATA}/train_sftmix_000.bin")
+    if not done(st, "p4"):
+        run = f"{RUNS}/p4_decay"
+        fork_run(f"{RUNS}/p3_32k", run)
+        s0 = ck_step(f"{RUNS}/p3_32k/ckpt.pt")
+        n4 = max(60, plan["p4"] // TOK_STEP)
+        status(f"phase 4 decay: {n4} steps at 16k")
+        b, a = batch_for(16384, p0, 4)
+        train(run, steps=s0 + n4, seq=16384, batch=b, accum=a, mix=MIX_P4, sched_start=s0, warmup=1,
+              decay_frac=1.0, p0=p0, eval_every=10_000)
+        finish(st, "p4", steps=n4)
+    if not done(st, "sft"):
+        run = f"{RUNS}/sft_v4"
+        m = json.load(open(f"{LOCAL}/sft_local/manifest.json"))
+        s0 = ck_step(f"{RUNS}/p4_decay/ckpt.pt")
+        n = max(50, round(2 * m["tokens"]["train"] / TOK_STEP))
+        status(f"SFT: {n} steps (2 epochs of {m['tokens']['train'] / 1e6:.1f}M tokens) at 16k")
+        b, a = batch_for(16384, p0, 4)
+        train(run, steps=s0 + n, seq=16384, batch=b, accum=a, sft_dir=f"{LOCAL}/sft_local",
+              init_from=f"{RUNS}/p4_decay/ckpt.pt", sched_start=s0, warmup=15, decay_frac=0.5,
+              muon=0.004, adamw=0.0006, p0=p0, eval_every=50)
+        finish(st, "sft", steps=n)
+    sft_ck = f"{RUNS}/sft_v4/ckpt.pt"
+
+    # context length to advertise: the longest length whose passkey + kv NIAH is >= 90%
+    if not done(st, "ctx_gate"):
+        r = evalv4(f"{RUNS}/p4_decay/ckpt.pt", "v4_decay", ["niah"],
+                   "--lengths 4096,8192,16384,32768 --niah-per 10")
+        ok = [L for L in (4096, 8192, 16384, 32768)
+              if min(r["niah"]["passkey"][str(L)] or 0, r["niah"]["kv"][str(L)] or 0) >= 0.9]
+        ctx = max(ok) if ok else 4096
+        finish(st, "ctx_gate", context=ctx, niah=r["niah"])
+    ctx = st["ctx_gate"]["context"]
+
+    git_pull()
+    if not done(st, "roost"):
+        status("Roost: re-teach the self-facts")
+        a = "/content/assets"
+        os.makedirs(a, exist_ok=True)
+        if not os.path.isdir(f"{a}/roost-data"):
+            sh(f"wget -q -O {a}/roost-data.zip https://github.com/YoMosa2009/Kestrel/releases/download/v1.0.0/roost-data.zip"
+               f" && unzip -q -o {a}/roost-data.zip -d {a}/roost-data")
+        rc, _ = sh(f"{sys.executable} -u -m scripts.roost_v2 --ckpt {sft_ck} --replay-dir {a}/roost-data "
+                   f"--out /content/v4roost --skip-benchmark --v2-setting row-self-x2",
+                   "roost.log", check=False, env={"KESTREL_CONTEXT": str(ctx)})
+        built = os.path.exists("/content/v4roost/kestrel-nano-v2-weights.pt")
+        os.makedirs(f"{KD}/release_v4", exist_ok=True)
+        if built:
+            shutil.copy("/content/v4roost/kestrel-nano-v2-weights.pt", f"{KD}/release_v4/roost-weights.pt")
+        if os.path.exists("/content/v4roost/results.json"):
+            shutil.copy("/content/v4roost/results.json", f"{KD}/release_v4/roost-results.json")
+        finish(st, "roost", rc=rc, built=built)
+    final = f"{KD}/release_v4/roost-weights.pt" if st["roost"]["built"] else sft_ck
+
+    if not done(st, "final_evals"):
+        status("final evals")
+        evalv4(f"{RUNS}/p4_decay/ckpt.pt", "v4_base", ["bench", "probes", "loops"], f"--data-dir {VAL5B}")
+        evalv4(final, "v4_final", ["tools", "niah"])
+        sh(f"{sys.executable} -u -m scripts.eval_chat --ckpt {final} --label v4 --out {KD}/evals/chat_eval_v3.json",
+           "evals.log", check=False)
+        sh(f"{sys.executable} -u -m scripts.eval_generalization --ckpt {RUNS}/p4_decay/ckpt.pt "
+           f"--data-dir {LOCAL}/data_5b --seq 4096 --label v4_base --out {EV}/v4_generalization.json",
+           "evals.log", check=False)
+        finish(st, "final_evals")
+
+    if not done(st, "export"):
+        status("export + C# parity")
+        g = "/content/gguf"
+        os.makedirs(g, exist_ok=True)
+        name = '--name "Kestrel-Nano V4" --version V4'
+        sh(f"{sys.executable} -m scripts.export_gguf --ckpt {final} --out {g}/kestrel-nano-v4-f32.gguf "
+           f"--dtype f32 {name} --context {ctx} --fixture {g}/parity-v4.json --save-pt {g}/kestrel-nano-v4-weights.pt",
+           "export.log")
+        for q in ("f16", "q8_0"):
+            sh(f"{sys.executable} -m scripts.export_gguf --ckpt {final} --out {g}/kestrel-nano-v4-{q}.gguf "
+               f"--dtype {q} {name} --context {ctx}", "export.log")
+        dn = os.path.expanduser("~/.dotnet/dotnet")
+        if not os.path.exists(dn):
+            sh("curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0 > /dev/null")
+        for q in ("f32", "f16", "q8_0"):
+            sh(f"DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 {dn} run -c Release --project app/Kestrel.Cli "
+               f"-- parity {g}/kestrel-nano-v4-{q}.gguf {g}/parity-v4.json | tee {g}/parity-v4-{q}.txt",
+               "export.log", check=False)
+        sh(f"md5sum {g}/*.gguf | tee {g}/md5.txt")
+        for f in os.listdir(g):
+            if not f.endswith("f32.gguf"):
+                shutil.copy(f"{g}/{f}", f"{KD}/release_v4/{f}")
+        finish(st, "export", files=sorted(os.listdir(f"{KD}/release_v4")))
+    status("V4_PIPELINE_DONE")
+    for p in procs:
+        p.poll()
+
+
+if __name__ == "__main__":
+    main()

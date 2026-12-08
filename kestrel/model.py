@@ -119,6 +119,40 @@ def gla_chunked_scan(
     return o, s
 
 
+def fla_scan(q, k, v, log_g, s0=None):
+    """The same recurrence as gla_chunked_scan, on flash-linear-attention's Triton kernel
+    (scalar per-head decay = "simple GLA"). Training-only; docs/14 §5.1 decides adoption."""
+    from fla.ops.simple_gla import chunk_simple_gla
+    dt = torch.bfloat16 if torch.is_autocast_enabled() else q.dtype
+    o, s = chunk_simple_gla(
+        q.transpose(1, 2).to(dt), k.transpose(1, 2).to(dt), v.transpose(1, 2).to(dt),
+        g=log_g.transpose(1, 2).float(), scale=1.0,
+        initial_state=s0.float() if s0 is not None else None, output_final_state=True)
+    return o.transpose(1, 2), s
+
+
+class CanonConv(nn.Module):
+    """Canon layer (Allen-Zhu, Physics of LMs 4.1): depthwise causal conv over time, k taps,
+    no activation. Identity init (last tap = 1), so a retrofit starts as a no-op."""
+
+    def __init__(self, d: int, k: int):
+        super().__init__()
+        self.k = k
+        self.weight = nn.Parameter(torch.zeros(d, k))     # (d, k): GGUF-ready layout
+        if not self.weight.is_meta:
+            with torch.no_grad():
+                self.weight[:, -1] = 1.0
+
+    def forward(self, x, cache=None):
+        B, T, d = x.shape
+        xt = x.transpose(1, 2)                                   # (B, d, T)
+        c = cache.to(xt.dtype) if cache is not None else xt.new_zeros(B, d, self.k - 1)
+        xp = torch.cat([c, xt], dim=2)
+        new_cache = xp[:, :, -(self.k - 1):].detach()
+        y = F.conv1d(xp, self.weight.to(xt.dtype).unsqueeze(1), groups=d)
+        return y.transpose(1, 2), new_cache
+
+
 class GLAMixer(nn.Module):
     """Gated linear attention block mixer (the 75% of layers). NoPE."""
 
@@ -167,15 +201,28 @@ class GLAMixer(nn.Module):
         k = k * (-torch.expm1(log_g)).unsqueeze(-1)
 
         s0 = state["S"] if state is not None else None
-        o, s_new = gla_chunked_scan(q, k, v, log_g, s0, self.cfg.chunk_size)
+        if self.cfg.gla_impl == "fla" and q.is_cuda:
+            o, s_new = fla_scan(q, k, v, log_g, s0)
+            o = o.to(v.dtype)
+        else:
+            o, s_new = gla_chunked_scan(q, k, v, log_g, s0, self.cfg.chunk_size)
 
         o = self.out_norm(o).transpose(1, 2).reshape(B, T, d)
         o = o * F.silu(self.wog(xc))
         return self.wo(o), {"S": s_new.detach(), "conv": new_conv_cache}
 
 
+def logscale_factor(T: int, floor: int, device) -> torch.Tensor:
+    """log(floor((t+1)/floor) + 1) per position: 0 below `floor`, so short context is
+    untouched (Llama 4 attention temperature tuning; docs/14 §3.2)."""
+    pos = torch.arange(T, device=device, dtype=torch.float32)
+    return torch.log(torch.floor((pos + 1) / floor) + 1)
+
+
 class AttnMixer(nn.Module):
-    """GQA softmax attention with QK-RMSNorm + RoPE (the 1-in-4 blocks)."""
+    """GQA softmax attention (the 1-in-4 blocks). V3: QK-RMSNorm + RoPE (PI). V4 options:
+    NoPE with a learned per-head log-length scale, a head-wise output gate, and a value
+    residual from the first attention layer."""
 
     def __init__(self, cfg: KestrelConfig):
         super().__init__()
@@ -186,23 +233,41 @@ class AttnMixer(nn.Module):
         self.wk = nn.Linear(d, cfg.n_kv_heads * hd, bias=False)
         self.wv = nn.Linear(d, cfg.n_kv_heads * hd, bias=False)
         self.wo = nn.Linear(cfg.n_heads * hd, d, bias=False)
+        if cfg.attn_logscale:
+            self.log_scale = nn.Parameter(torch.full((cfg.n_heads,), cfg.attn_logscale_init))
+        if cfg.attn_out_gate:
+            self.out_gate = nn.Linear(d, cfg.n_heads, bias=True)   # re-initialised by the model
+        if cfg.value_residual:
+            self.vres = nn.Parameter(torch.zeros(2))
 
-    def forward(self, x, state=None):
+    def forward(self, x, state=None, v_first=None):
         B, T, _ = x.shape
+        cfg = self.cfg
         q = self.wq(x).view(B, T, self.h, self.hd).transpose(1, 2)
         k = self.wk(x).view(B, T, self.kvh, self.hd).transpose(1, 2)
         v = self.wv(x).view(B, T, self.kvh, self.hd).transpose(1, 2)
-        q, k = rms_norm_headdim(q), rms_norm_headdim(k)
-        cos, sin = build_rope_cache(T, self.hd, self.cfg.rope_theta, x.device, x.dtype,
-                                    self.cfg.rope_scale)
-        q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        v_raw = v
+        if cfg.value_residual and v_first is not None:
+            v = v * (1 + self.vres[0]).to(v.dtype) + self.vres[1].to(v.dtype) * v_first.to(v.dtype)
+        if cfg.qk_norm:
+            q, k = rms_norm_headdim(q), rms_norm_headdim(k)
+        if cfg.attn_pos == "rope":
+            cos, sin = build_rope_cache(T, self.hd, cfg.rope_theta, x.device, x.dtype,
+                                        cfg.rope_scale)
+            q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        if cfg.attn_logscale:
+            f = logscale_factor(T, cfg.attn_logscale_floor, x.device)
+            q = q * (1 + self.log_scale.float().view(1, -1, 1, 1) * f.view(1, 1, -1, 1)).to(q.dtype)
         if self.kvh != self.h:
             rep = self.h // self.kvh
             k = k.repeat_interleave(rep, dim=1)
             v = v.repeat_interleave(rep, dim=1)
-        o = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        o = F.scaled_dot_product_attention(q, k, v, is_causal=True)      # (B, H, T, hd)
+        if cfg.attn_out_gate:
+            g = torch.sigmoid(self.out_gate(x).float()).to(o.dtype)      # (B, T, H)
+            o = o * g.transpose(1, 2).unsqueeze(-1)
         o = o.transpose(1, 2).reshape(B, T, -1)
-        return self.wo(o), None                    # v0.1: no cross-segment KV cache
+        return self.wo(o), None, v_raw             # no cross-segment KV cache in PyTorch
 
 
 class SwiGLU(nn.Module):
@@ -322,14 +387,33 @@ class Block(nn.Module):
         self.pkm = ProductKeyMemory(cfg) if index in cfg.pkm_sites else None
         if self.pkm is not None:
             self.norm3 = RMSNorm(cfg.d_model)
+        # V4 Canon convs: on the attention-mixer input and on every MLP input
+        self.canon_a = CanonConv(cfg.d_model, cfg.canon_kernel) if (cfg.canon and self.is_attn) else None
+        self.canon_m = CanonConv(cfg.d_model, cfg.canon_kernel) if cfg.canon else None
 
-    def forward(self, x, state=None):
-        y, new_state = self.mixer(self.norm1(x), state)
+    def forward(self, x, state=None, v_first=None):
+        """Returns (x, new_state, v_raw). new_state: GLA {"S","conv"} plus Canon caches
+        {"ca","cm"} when Canon is on (None for a V3 attention block). v_raw: this attention
+        block's values before any value-residual mix (None for GLA blocks)."""
+        st = state or {}
+        new = {}
+        h = self.norm1(x)
+        if self.canon_a is not None:
+            h, new["ca"] = self.canon_a(h, st.get("ca"))
+        if self.is_attn:
+            y, _, v_raw = self.mixer(h, None, v_first)
+        else:
+            y, ms = self.mixer(h, state)
+            new.update(ms)
+            v_raw = None
         x = x + y
-        x = x + self.mlp(self.norm2(x))
+        h = self.norm2(x)
+        if self.canon_m is not None:
+            h, new["cm"] = self.canon_m(h, st.get("cm"))
+        x = x + self.mlp(h)
         if self.pkm is not None:
             x = x + self.pkm(self.norm3(x))
-        return x, new_state
+        return x, (new or None), v_raw
 
 
 class KestrelModel(nn.Module):
@@ -343,6 +427,14 @@ class KestrelModel(nn.Module):
         self.exit = nn.ModuleList(
             Block(cfg, cfg.n_entry + cfg.n_core + i) for i in range(cfg.n_exit))
         self.norm_f = RMSNorm(cfg.d_model)
+        d = cfg.d_model
+        if cfg.loop_gate:
+            self.loop_gate_w = nn.Parameter(torch.zeros(cfg.r_max, d))
+            self.loop_gate_b = nn.Parameter(torch.full((cfg.r_max,), cfg.loop_gate_bias))
+        if cfg.loop_reinject:
+            self.loop_reinject = nn.Parameter(torch.zeros(max(1, cfg.r_max - 1), d))
+        if cfg.loop_embed:
+            self.loop_emb = nn.Parameter(torch.zeros(cfg.r_max, d))
         if cfg.mtp:
             self.mtp_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
             self.mtp_norm = RMSNorm(cfg.d_model)
@@ -354,6 +446,9 @@ class KestrelModel(nn.Module):
                 m.wo.weight.data.mul_(scale)
             if isinstance(m, SwiGLU):
                 m.w_down.weight.data.mul_(scale)
+            if isinstance(m, AttnMixer) and cfg.attn_out_gate and not m.out_gate.weight.is_meta:
+                nn.init.zeros_(m.out_gate.weight)
+                nn.init.constant_(m.out_gate.bias, cfg.attn_out_gate_bias)
 
     @staticmethod
     def _init(m):
@@ -367,23 +462,56 @@ class KestrelModel(nn.Module):
             nn.init.normal_(m.weight, std=0.02)
         # nn.Conv1d deliberately untouched: GLAMixer sets identity init
 
-    def _run(self, blocks, x, state: Optional[StateDict], prefix: str):
+    def _run(self, blocks, x, state: Optional[StateDict], prefix: str, ctx: dict):
         # Gradient checkpointing is only safe when we are NOT carrying streaming
         # state (state is None): standard independent-sequence pretraining. When
         # state is carried, we keep activations so the state graph is intact.
+        # ctx["v_first"]: the first attention layer's values (V4 value residual).
         ckpt = self.cfg.grad_checkpoint and self.training and state is None
         every = max(1, self.cfg.grad_checkpoint_every)
         for i, blk in enumerate(blocks):
             key = f"{prefix}{i}"
             blk_state = state.get(key) if state is not None else None
+            vf = ctx.get("v_first")
             if ckpt and (blk.index % every == 0):
-                x, new_state = torch.utils.checkpoint.checkpoint(
-                    blk, x, blk_state, use_reentrant=False)
+                x, new_state, v_raw = torch.utils.checkpoint.checkpoint(
+                    blk, x, blk_state, vf, use_reentrant=False)
             else:
-                x, new_state = blk(x, blk_state)
+                x, new_state, v_raw = blk(x, blk_state, vf)
+            if v_raw is not None and vf is None and self.cfg.value_residual:
+                ctx["v_first"] = v_raw
             if state is not None and new_state is not None:
                 state[key] = new_state
         return x
+
+    def _loop_pass(self, x, e, r: int, carry, ctx):
+        """One pass of the shared core. With every V4 loop option off this is exactly V3's
+        x <- Core(x). docs/14 §3.1:
+            u_r = x + s_r * e + p_r ;  h_r = Core(u_r)
+            beta_r = sigmoid(w_r . rmsnorm(x) + b_r) ;  x <- x + beta_r (h_r - x)"""
+        cfg = self.cfg
+        u = x
+        if cfg.loop_reinject and r > 0:
+            u = u + self.loop_reinject[r - 1].to(u.dtype) * e
+        if cfg.loop_embed:
+            u = u + self.loop_emb[r].to(u.dtype)
+        h = self._run(self.core, u, carry, f"c{r}.", ctx)
+        if not cfg.loop_gate:
+            return h
+        xf = x.float()
+        xn = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + 1e-6)
+        beta = torch.sigmoid(xn @ self.loop_gate_w[r].float() + self.loop_gate_b[r].float())
+        return x + beta.unsqueeze(-1).to(x.dtype) * (h - x)
+
+    @torch.no_grad()
+    def hidden(self, idx: torch.Tensor, n_loops: int) -> torch.Tensor:
+        """Final-norm hidden states (B, T, d): the Roost embedding's input."""
+        ctx: dict = {}
+        x = self._run(self.entry, self.embed(idx), None, "e", ctx)
+        e = x
+        for r in range(n_loops):
+            x = self._loop_pass(x, e, r, None, ctx)
+        return self.norm_f(self._run(self.exit, x, None, "x", ctx))
 
     def sample_loops(self) -> int:
         probs = torch.tensor(self.cfg.r_train_probs)
@@ -403,11 +531,15 @@ class KestrelModel(nn.Module):
         carry: Optional[StateDict] = dict(state) if state is not None else (
             {} if return_state else None)
 
+        if not 1 <= n_loops <= self.cfg.r_max:
+            raise ValueError(f"n_loops={n_loops} outside 1..r_max={self.cfg.r_max}")
+        ctx: dict = {}
         x = self.embed(idx)
-        x = self._run(self.entry, x, carry, "e")
+        x = self._run(self.entry, x, carry, "e", ctx)
+        e = x
         for r in range(n_loops):
-            x = self._run(self.core, x, carry, f"c{r}.")
-        x = self._run(self.exit, x, carry, "x")
+            x = self._loop_pass(x, e, r, carry, ctx)
+        x = self._run(self.exit, x, carry, "x", ctx)
         x = self.norm_f(x)
 
         # Large-vocab loss uses the chunked path so the full (B*T, vocab) logits

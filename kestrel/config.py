@@ -69,6 +69,35 @@ class KestrelConfig:
 
     dropout: float = 0.0
 
+    # ---- V4 retrofits (docs/14 §3). Every one defaults OFF, so a V3 checkpoint's cfg
+    # builds exactly the V3 model; each is initialised to (almost) V3's function.
+    # loop package (§3.1): x_r = x_{r-1} + beta_r (Core(u_r) - x_{r-1}),
+    # u_r = x_{r-1} + s_r * e + p_r  (e = entry-stack output)
+    loop_gate: bool = False          # GLM-5.4-style Damp Gate, one scalar gate per pass
+    loop_gate_bias: float = 5.0      # sigmoid(5) = 0.993: starts as V3's x_r = Core(x_{r-1})
+    loop_reinject: bool = False      # per-channel re-injection of e on passes 2..R, zero-init
+    loop_embed: bool = False         # loop-index embedding p_r, zero-init
+    # attention (§3.2, §3.3)
+    attn_pos: str = "rope"           # "rope" | "nope"
+    attn_logscale: bool = False      # q *= 1 + a_h log(floor((t+1)/floor) + 1), learned a_h
+    attn_logscale_floor: int = 4096
+    attn_logscale_init: float = 0.1
+    qk_norm: bool = True
+    attn_out_gate: bool = False      # head-wise sigmoid gate after SDPA, bias-init high
+    attn_out_gate_bias: float = 4.0
+    value_residual: bool = False     # v <- (1 + l0) v + l1 v_first, zero-init l
+    canon: bool = False              # depthwise causal conv k=4 (identity init) on attn/MLP inputs
+    canon_kernel: int = 4
+    # GLA scan backend: "torch" (chunked PyTorch, the reference) or "fla" (Triton kernels
+    # from flash-linear-attention; adopted only if Phase 0 measures a benefit, docs/14 §5.1)
+    gla_impl: str = "torch"
+    # trained context length; 0 = V1-V3 rule (1024 x rope_scale). Set by the long-context phase.
+    context_length: int = 0
+
+    @property
+    def max_context(self) -> int:
+        return self.context_length or int(1024 * self.rope_scale)
+
     # training-time memory saver: re-run each block in backward instead of
     # storing its activations (torch.utils.checkpoint). Only used when no
     # streaming state is carried (i.e. standard independent-sequence pretraining).
@@ -145,8 +174,28 @@ def kestrel_mini() -> KestrelConfig:
     )
 
 
+V4_ARCH = dict(
+    loop_gate=True, loop_reinject=True, loop_embed=True,
+    attn_out_gate=True, value_residual=True, canon=True,
+    r_max=4, r_train_probs=(0.20, 0.45, 0.25, 0.10),
+)
+
+
+def kestrel_test_v4() -> KestrelConfig:
+    """kestrel_test with every V4 retrofit on (CPU tests)."""
+    c = kestrel_test()
+    c.n_entry, c.n_core, c.n_exit, c.attn_every = 2, 2, 2, 2   # attention at 1 (entry), 3, 5
+    c.pkm_sites = (2,)
+    for k, v in V4_ARCH.items():
+        setattr(c, k, v)
+    c.r_max, c.r_train_probs = 3, (0.3, 0.4, 0.3)
+    c.attn_pos, c.attn_logscale, c.attn_logscale_floor = "nope", True, 8
+    return c
+
+
 PRESETS = {
     "test": kestrel_test,
+    "test_v4": kestrel_test_v4,
     "s": kestrel_s,
     "m": kestrel_m,
     "nano": kestrel_nano,

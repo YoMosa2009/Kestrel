@@ -116,12 +116,7 @@ class KestrelEmbedder:
             if not ids:
                 ids = [0]
             x = torch.tensor([ids], dtype=torch.long, device=self.device)
-            h = self.model.embed(x)
-            h = self.model._run(self.model.entry, h, None, "e")
-            for r in range(self.model.cfg.r_default):
-                h = self.model._run(self.model.core, h, None, f"c{r}.")
-            h = self.model._run(self.model.exit, h, None, "x")
-            h = self.model.norm_f(h)
+            h = self.model.hidden(x, self.model.cfg.r_default)
             v = h.float().mean(dim=1).squeeze(0)
             out.append(v / (v.norm() + 1e-8))
         if was_training:

@@ -54,6 +54,36 @@ def wsd_lr_mult(step: int, total: int, warmup: int, decay_frac: float,
     return floor + (1.0 - floor) * (1.0 - math.sqrt(min(1.0, p)))
 
 
+V4_NEW_PARAMS = ("loop_gate_w", "loop_gate_b", "loop_reinject", "loop_emb", "log_scale",
+                 "out_gate", "vres", "canon_a", "canon_m")
+
+
+def apply_arch(cfg: KestrelConfig, text: str) -> list:
+    """--arch 'loop_gate=1,attn_pos=nope,r_train_probs=0.2/0.45/0.25/0.1' -> set cfg fields,
+    cast by each field's current type. Returns the (key, value) pairs applied."""
+    done = []
+    for kv in [t for t in (text or "").split(",") if t.strip()]:
+        k, v = (x.strip() for x in kv.split("=", 1))
+        if not hasattr(cfg, k):
+            raise SystemExit(f"--arch: unknown config field {k!r}")
+        cur = getattr(cfg, k)
+        if isinstance(cur, bool):
+            val = v.lower() in ("1", "true", "yes", "on")
+        elif isinstance(cur, int):
+            val = int(v)
+        elif isinstance(cur, float):
+            val = float(v)
+        elif isinstance(cur, tuple):
+            val = tuple(type(cur[0])(x) if cur else float(x) for x in v.split("/"))
+        else:
+            val = v
+        setattr(cfg, k, val)
+        done.append((k, val))
+    if len(cfg.r_train_probs) != cfg.r_max:
+        raise SystemExit(f"r_train_probs has {len(cfg.r_train_probs)} entries but r_max={cfg.r_max}")
+    return done
+
+
 def parse_mix(text: str) -> dict:
     """'know=30,code=8' -> per-domain sampling weights for --mix."""
     return {t.strip(): float(w) for t, w in (kv.split("=") for kv in text.split(","))}
@@ -246,6 +276,14 @@ def main():
                     help="absolute step the LR schedule is measured from. Set it on a run that "
                          "may be interrupted, so a resume continues one WSD curve instead of "
                          "re-warming and stretching a new one over what is left")
+    ap.add_argument("--arch", default="",
+                    help="config overrides, e.g. 'loop_gate=1,attn_pos=nope,r_max=4,"
+                         "r_train_probs=0.2/0.45/0.25/0.1' (docs/14). Applied after the "
+                         "checkpoint's own cfg, so a resume keeps every V4 setting")
+    ap.add_argument("--grad-checkpoint-every", type=int, default=None,
+                    help="checkpoint only blocks whose index is a multiple of N (1 = all)")
+    ap.add_argument("--max-minutes", type=float, default=None,
+                    help="checkpoint and stop cleanly after this many minutes (benchmarks)")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
@@ -267,6 +305,21 @@ def main():
         write_status(ctl_path, command="run")
 
     cfg: KestrelConfig = PRESETS[args.preset]()
+    # V4: the WHOLE architecture follows the checkpoint being resumed or initialised from
+    # (V4 flags, r_max, position scheme), then --arch overrides. Training-only knobs
+    # (checkpointing, loss chunks) still come from the command line below.
+    src_ck = ckpt_path if os.path.exists(ckpt_path) else args.init_from
+    if src_ck:
+        try:
+            ck_cfg = torch.load(src_ck, map_location="cpu", weights_only=False, mmap=True).get("cfg", {})
+        except Exception:
+            ck_cfg = torch.load(src_ck, map_location="cpu", weights_only=False).get("cfg", {})
+        keep = {"grad_checkpoint", "grad_checkpoint_every", "loss_chunks", "gla_impl"}
+        for k, v in ck_cfg.items():
+            if hasattr(cfg, k) and k not in keep:
+                setattr(cfg, k, tuple(v) if isinstance(v, list) else v)
+    for k, v in apply_arch(cfg, args.arch):
+        print(f"  arch override: {k} = {v}")
     # Position settings must follow the CHECKPOINT, not the preset. Everything else
     # that loads a checkpoint (generate, eval, roost) rebuilds cfg from ck["cfg"], but
     # the trainer builds from the preset - so without this, resuming a 4k-extended
@@ -295,6 +348,8 @@ def main():
           f"(trained context ~{int(1024 * cfg.rope_scale)} tokens)")
     if args.grad_checkpoint:
         cfg.grad_checkpoint = True
+    if args.grad_checkpoint_every is not None:
+        cfg.grad_checkpoint_every = args.grad_checkpoint_every
     if args.mtp:
         cfg.mtp = True
     if args.mtp_weight is not None:
@@ -362,7 +417,8 @@ def main():
     elif args.init_from:
         ck = torch.load(args.init_from, map_location=device, weights_only=False)
         missing, unexpected = _core(model).load_state_dict(ck["model"], strict=False)
-        bad = [k for k in missing if not k.startswith("mtp_")] + list(unexpected)
+        bad = [k for k in missing if not k.startswith("mtp_")
+               and not any(n in k for n in V4_NEW_PARAMS)] + list(unexpected)
         if bad:
             raise SystemExit(f"--init-from: state dict mismatch: {bad[:8]}")
         step, tokens_seen = ck.get("step", 0), ck.get("tokens_seen", 0)
@@ -434,6 +490,8 @@ def main():
 
     while step < args.steps:
         cmd = read_control(ctl_path)
+        if args.max_minutes and (time.time() - t_start) > 60 * args.max_minutes:
+            cmd = "stop"
         if cmd == "stop":
             print("  [control] stop requested -> checkpointing and exiting", flush=True)
             save_ckpt(ckpt_path, model, muon, adamw, train_loader, step,
