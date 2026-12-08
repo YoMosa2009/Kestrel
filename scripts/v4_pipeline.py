@@ -425,6 +425,9 @@ def main():
     ap.add_argument("--units-per-hour", type=float, default=None,
                     help="measured Colab rate for this GPU (Resources panel); overrides the table")
     ap.add_argument("--replan", action="store_true", help="recompute the token plan")
+    ap.add_argument("--local-gpu", action="store_true",
+                    help="also use a local GPU worker (scripts/v4_local.py) through the Drive job queue; "
+                         "default: everything runs on the Colab GPU")
     ap.add_argument("--no-shared-p2", action="store_true",
                     help="Phase 2 on the Colab GPU alone (no rounds with the local 3060)")
     args = ap.parse_args()
@@ -477,24 +480,35 @@ def main():
     log("plan", json.dumps(plan))
     stop_here("phase0")
 
-    # 0b. V3 baselines on the same suite: on the local 3060 (they only feed the final report)
+    # 0b. V3 baselines on the same suite (they only feed the final report)
     v3f = V3_FINAL if os.path.exists(V3_FINAL) else f"{KD}/runs/sft_v5/ckpt.pt"
     v3f_rel = os.path.relpath(v3f, KD).replace(os.sep, "/")
-    submit_local("base_v3_base", dict(
-        module="scripts.eval_v4", priority=3, inputs=["runs/pretrain_v3/ckpt.pt"],
-        args=["--ckpt", "{CACHE}/runs/pretrain_v3/ckpt.pt", "--label", "v3_base", "--out",
-              "{KD}/v4/evals/local_v3_base.json", "--tasks", "bench", "probes", "loops", "niah",
-              "--data-dir", "{VAL5B}"]))
-    submit_local("base_v3_final", dict(
-        module="scripts.eval_v4", priority=3, inputs=[v3f_rel],
-        args=["--ckpt", "{CACHE}/" + v3f_rel, "--label", "v3_final", "--out",
-              "{KD}/v4/evals/local_v3_final.json", "--tasks", "tools", "niah",
-              "--lengths", "1024,4096,8192,16384", "--niah-per", "6"]))
+    if not args.local_gpu:
+        args.no_shared_p2 = True
+        if not done(st, "base_v3"):
+            status("V3 baselines on the V4 eval suite")
+            sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {V3_BASE} --label v3_base "
+               f"--out {EV}/local_v3_base.json --tasks bench probes loops niah --data-dir {VAL5B}", "evals.log")
+            sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {v3f} --label v3_final "
+               f"--out {EV}/local_v3_final.json --tasks tools niah --lengths 1024,4096,8192,16384 "
+               f"--niah-per 6", "evals.log")
+            finish(st, "base_v3", where="colab")
+    if args.local_gpu:
+        submit_local("base_v3_base", dict(
+          module="scripts.eval_v4", priority=3, inputs=["runs/pretrain_v3/ckpt.pt"],
+          args=["--ckpt", "{CACHE}/runs/pretrain_v3/ckpt.pt", "--label", "v3_base", "--out",
+                "{KD}/v4/evals/local_v3_base.json", "--tasks", "bench", "probes", "loops", "niah",
+                "--data-dir", "{VAL5B}"]))
+        submit_local("base_v3_final", dict(
+          module="scripts.eval_v4", priority=3, inputs=[v3f_rel],
+          args=["--ckpt", "{CACHE}/" + v3f_rel, "--label", "v3_final", "--out",
+                "{KD}/v4/evals/local_v3_final.json", "--tasks", "tools", "niah",
+                "--lengths", "1024,4096,8192,16384", "--niah-per", "6"]))
 
     # 1. Phase 1: control arm on the local 3060, package arm on the Colab GPU, at the same time
     n1 = max(50, plan["p1"] // TOK_STEP)
     p1_kw = dict(steps=V3_STEP + n1, mix=MIX_P1, sched_start=V3_STEP, eval_every=200)
-    if not done(st, "p1_ctrl") and not os.path.exists(f"{JOBS}/p1_ctrl.withdrawn"):
+    if args.local_gpu and not done(st, "p1_ctrl") and not os.path.exists(f"{JOBS}/p1_ctrl.withdrawn"):
         local_train_job("p1_ctrl", seq=4096, inputs=["runs/pretrain_v3/ckpt.pt"],
                         init_from="{CACHE}/runs/pretrain_v3/ckpt.pt",
                         evals=["--tasks", "probes", "loops", "--data-dir", "{VAL5B}", "--r", "2"], **p1_kw)
@@ -510,6 +524,14 @@ def main():
 
     if not done(st, "p1_pkg"):
         p1_arm_on_colab("pkg", PACKAGE)
+    if not args.local_gpu and not done(st, "p1_ctrl"):
+        p1_arm_on_colab("ctrl", "")
+    if not done(st, "vision_smoke") and not args.local_gpu:     # informs V4.x only
+        status("vision smoke test (informs V4.x)")
+        rc, _ = sh(f"{sys.executable} -u -m scripts.vision_smoke --ckpt {RUNS}/p1_pkg/ckpt.pt "
+                   f"--out {EV}/vision_smoke.json --data-dir {DATA} --cache {LOCAL}/hf_vision",
+                   "vision_smoke.log", check=False)
+        finish(st, "vision_smoke", where="colab", rc=rc)
     if not done(st, "vision_smoke"):          # informs V4.x only; on the 3060, nobody waits for it
         submit_local("vision_smoke", dict(
             module="scripts.vision_smoke", priority=6, inputs=["v4/runs/p1_pkg/ckpt.pt"],
@@ -668,7 +690,7 @@ def main():
     # the RoPE arm runs on the local 3060 while the Colab GPU trains the NoPE arm
     rope_kw = dict(steps=p2_end + nab, mix=MIX_P3, arch=arms3["rope"], sched_start=p2_end, warmup=20,
                    eval_every=10_000)
-    if not done(st, "p3ab_rope") and not os.path.exists(f"{JOBS}/p3ab_rope.withdrawn"):
+    if args.local_gpu and not done(st, "p3ab_rope") and not os.path.exists(f"{JOBS}/p3ab_rope.withdrawn"):
         local_train_job("p3ab_rope", seq=8192, inputs=["v4/runs/p2/ckpt.pt"],
                         tags=[t for t in PHASE2_TAGS + PHASE3_TAGS if t in MIX_P3],
                         init_from="{CACHE}/v4/runs/p2/ckpt.pt",
@@ -691,7 +713,7 @@ def main():
 
     for a3, arch in arms3.items():
         key = f"p3ab_{a3}"
-        if a3 == "rope" and not done(st, key):
+        if a3 == "rope" and args.local_gpu and not done(st, key):
             while not rope_ready():
                 if local_unclaimed_too_long(key) and withdraw_local(key):
                     break                       # no local worker: run it here
