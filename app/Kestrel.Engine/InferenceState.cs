@@ -8,10 +8,22 @@ public sealed class BlockState
     public float[]? Conv;    // GLA: (k-1) * d, oldest row first
     public float[]? K, V;    // attention: capacity * kvHeads * hd
     public int Len;          // attention: cached positions
+    public float[]? CanonA, CanonM;   // V4 Canon conv caches: (k-1) * d each
+
+    /// <summary>Grow the KV arrays to hold at least <paramref name="positions"/> positions.</summary>
+    internal void EnsureKv(int positions, int kvRow, int maxPositions)
+    {
+        if (K!.Length >= positions * kvRow) return;
+        int cap = Math.Min(maxPositions, Math.Max(positions, 2 * (K.Length / kvRow)));
+        var k = new float[cap * kvRow]; var v = new float[cap * kvRow];
+        Array.Copy(K, k, Len * kvRow); Array.Copy(V!, v, Len * kvRow);
+        K = k; V = v;
+    }
 
     internal BlockState CloneShallowKv() => new()
     {
         S = (float[]?)S?.Clone(), Conv = (float[]?)Conv?.Clone(), K = K, V = V, Len = Len,
+        CanonA = (float[]?)CanonA?.Clone(), CanonM = (float[]?)CanonM?.Clone(),
     };
 }
 
@@ -21,7 +33,7 @@ public sealed class BlockState
 /// resumes where it left off, with no re-reading of the transcript.</summary>
 public sealed class InferenceState
 {
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;     // v2: V4 Canon caches (v1 files load when Canon is off)
 
     public int Loops { get; }
     public int Position { get; internal set; }
@@ -72,6 +84,8 @@ public sealed class InferenceState
         {
             from.S?.CopyTo(to.S!, 0);
             from.Conv?.CopyTo(to.Conv!, 0);
+            from.CanonA?.CopyTo(to.CanonA!, 0);
+            from.CanonM?.CopyTo(to.CanonM!, 0);
             to.Len = from.Len;
         }
     }
@@ -88,15 +102,22 @@ public sealed class InferenceState
 
     static BlockState New(KestrelConfig c, int index)
     {
+        int canon = (c.CanonKernel - 1) * c.DModel;
         if (c.IsAttention(index))
         {
-            int kv = c.ContextLength * c.NKvHeads * c.HeadDim;
-            return new BlockState { K = new float[kv], V = new float[kv] };
+            // KV grows on demand (V4 contexts reach 32k: ~370 MB of cache at R=4 if preallocated)
+            int kv = Math.Min(c.ContextLength, 2048) * c.NKvHeads * c.HeadDim;
+            return new BlockState
+            {
+                K = new float[kv], V = new float[kv],
+                CanonA = c.Canon ? new float[canon] : null, CanonM = c.Canon ? new float[canon] : null,
+            };
         }
         return new BlockState
         {
             S = new float[c.NHeads * c.HeadDim * c.HeadDim],
             Conv = new float[(c.ConvKernel - 1) * c.DModel],
+            CanonM = c.Canon ? new float[canon] : null,
         };
     }
 
@@ -106,6 +127,7 @@ public sealed class InferenceState
     {
         c.VocabSize, c.DModel, c.NHeads, c.NKvHeads, c.HeadDim, c.NEntry, c.NCore, c.NExit,
         c.ConvKernel, c.ContextLength, c.AttnEvery,
+        c.Canon ? 1 : 0, c.LoopGate ? 1 : 0, c.AttnRope ? 1 : 0, c.ValueResidual ? 1 : 0,
     };
 
     public void Save(Stream s, KestrelConfig c)
@@ -128,6 +150,8 @@ public sealed class InferenceState
                 WriteFloats(w, b.K!.AsSpan(0, b.Len * kvRow));
                 WriteFloats(w, b.V!.AsSpan(0, b.Len * kvRow));
             }
+            if (b.CanonA != null) WriteFloats(w, b.CanonA);
+            if (b.CanonM != null) WriteFloats(w, b.CanonM);
         }
     }
 
@@ -137,8 +161,11 @@ public sealed class InferenceState
         if (!r.ReadBytes(4).AsSpan().SequenceEqual("KSES"u8))
             throw new InvalidDataException("not a Kestrel session file");
         int ver = r.ReadInt32();
-        if (ver != FormatVersion) throw new InvalidDataException($"session format v{ver} not supported");
-        foreach (int f in Fingerprint(c))
+        if (ver != FormatVersion && !(ver == 1 && !c.Canon && !c.LoopGate && c.AttnRope && !c.ValueResidual))
+            throw new InvalidDataException($"session format v{ver} not supported");
+        var fp = Fingerprint(c);
+        if (ver == 1) fp = fp[..^4];             // v1 files carry the 11 V3 entries only
+        foreach (int f in fp)
             if (r.ReadInt32() != f)
                 throw new InvalidDataException("this session was saved by a different model");
         var st = new InferenceState(c, r.ReadInt32()) { Position = r.ReadInt32() };
@@ -151,9 +178,12 @@ public sealed class InferenceState
             else
             {
                 b.Len = r.ReadInt32();
+                b.EnsureKv(b.Len, kvRow, c.ContextLength);
                 ReadFloats(r, b.K.AsSpan(0, b.Len * kvRow));
                 ReadFloats(r, b.V.AsSpan(0, b.Len * kvRow));
             }
+            if (b.CanonA != null) ReadFloats(r, b.CanonA);
+            if (b.CanonM != null) ReadFloats(r, b.CanonM);
         }
         return st;
     }

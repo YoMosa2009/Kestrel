@@ -12,6 +12,11 @@ public sealed class KestrelConfig
     public long TokensSeen;
     public string Name = "Kestrel", Version = "", ChatTemplate = "User: {prompt}\n\nAssistant:";
 
+    // V4 (docs/14 §3). Files without these keys are V1-V3 models and get V3 behaviour.
+    public bool AttnRope = true, QkNorm = true;
+    public bool LoopGate, LoopReinject, LoopEmbed, AttnLogscale, AttnOutGate, ValueResidual, Canon;
+    public int AttnLogscaleFloor = 4096, CanonKernel = 4;
+
     public int HeadDim => DModel / NHeads;
     public int NBlocks => NEntry + NCore + NExit;
     public bool IsAttention(int index) => (index + 1) % AttnEvery == 0;
@@ -23,6 +28,7 @@ public sealed class KestrelConfig
             throw new InvalidDataException(
                 $"this is a '{g.Architecture}' model; Kestrel Studio runs architecture 'kestrel'");
         int I(string k) => g.GetInt("kestrel." + k);
+        bool B(string k, bool fallback = false) => g.Has("kestrel." + k) ? g.GetBool("kestrel." + k) : fallback;
         return new KestrelConfig
         {
             VocabSize = I("vocab_size"), DModel = I("d_model"),
@@ -38,10 +44,16 @@ public sealed class KestrelConfig
             Name = g.GetString("general.name", "Kestrel"),
             Version = g.GetString("kestrel.version", ""),
             ChatTemplate = g.GetString("kestrel.chat_template", "User: {prompt}\n\nAssistant:"),
+            AttnRope = B("attn_rope", true), QkNorm = B("qk_norm", true),
+            LoopGate = B("loop_gate"), LoopReinject = B("loop_reinject"), LoopEmbed = B("loop_embed"),
+            AttnLogscale = B("attn_logscale"), AttnOutGate = B("attn_out_gate"),
+            ValueResidual = B("value_residual"), Canon = B("canon"),
+            AttnLogscaleFloor = g.GetInt("kestrel.attn_logscale_floor", 4096),
+            CanonKernel = g.GetInt("kestrel.canon_kernel", 4),
         };
     }
 
     public string Describe() =>
-        $"{Name} | d{DModel} | {NEntry}+{NCore}x{RDefault}+{NExit} blocks | " +
+        $"{Name} | d{DModel} | {NEntry}+{NCore}x{RDefault}+{NExit} blocks (R<={RMax}) | " +
         $"ctx {ContextLength} | {TokensSeen / 1e9:F2}B tokens trained";
 }

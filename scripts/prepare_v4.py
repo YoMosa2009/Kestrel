@@ -190,11 +190,14 @@ def build(tag, spec, names_of, tok, eot, out_dir, args, pool, session):
         rng = random.Random(1234)
         docs = synth_docs(tok, eot, filler, budget + val_budget, rng,
                           lengths=(1024, max(2048, int(32768 * min(1.0, args.scale * 1000)))))
-        val = np.concatenate(docs[:max(1, len(docs) // 50)])
-        for d in docs[max(1, len(docs) // 50):]:
+        n_val = max(1, len(docs) // 50) if len(docs) > 1 else 0
+        val = np.concatenate(docs[:n_val]) if n_val else docs[0][-val_budget:]
+        for d in docs[n_val:]:
             w.write(d)
         w.close()
         val.tofile(os.path.join(out_dir, f"val_{tag}.bin"))
+        print(f"  [{tag}] {w.total / 1e6:.1f}M train + {val.size:,} val tokens, {len(docs):,} docs, "
+              f"{(time.time() - t0) / 60:.0f} min", flush=True)
         return dict(tokens=int(w.total + val.size), docs=len(docs))
 
     parts = spec["parts"] if spec["kind"] == "multi" else [spec]
@@ -214,6 +217,8 @@ def build(tag, spec, names_of, tok, eot, out_dir, args, pool, session):
                     keep.append(t)
             flat = []
             for e in tok.encode_batch(keep):
+                if part_got >= part_budget:         # stop mid-batch: long books overshoot otherwise
+                    break
                 ids = e.ids
                 ids.append(eot)
                 (val if len(val) < val_budget else flat).extend(ids)
