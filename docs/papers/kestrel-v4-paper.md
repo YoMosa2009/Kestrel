@@ -24,11 +24,13 @@ domains, UltraFeedback DPO cut fact accuracy from 48.3% to 38.3%, and running th
 times never beat running it twice. This paper proposes V4, which keeps the parameter budget within
 ~1.5% (2.32M added, ~159.5M total) and targets four capabilities: (1) a looped core that works as a
 quality dial, via a GLM-5.4-style gated residual write, input re-injection, loop-index embeddings and
-R ∈ {1,…,4}; (2) 32k context, via NoPE with log-length logit scaling in the attention layers and
+R ∈ {1,…,4}; (2) longer context (target 16k reliable, trained to 32k), via NoPE with log-length logit scaling in the attention layers and
 training at 16k then 32k; (3) image input in the same dense model, via an encoder-free two-conv
 patch stem (~2.2M parameters) with training-only SigLIP2 feature distillation; and (4) tool calls in
-one fixed format. The training plan is ~8.2–8.7B new tokens (~1e19 FLOPs) in six gated phases,
-estimated at ~1,400 Colab compute units on a G4 runtime over ~7 months. V4 has not been trained; we
+one fixed format. By the project owner's decision, all of V4 is trained within a fixed budget of
+249 Colab compute units on a G4 runtime (~25 GPU-hours). This buys ~1.5B new tokens (~1.8e18 FLOPs)
+in six gated phases, for ~6.2B cumulative tokens. That is about one-sixth of the ~8.2–8.7B-token
+(~1,400-unit) plan the research supports, which is deferred to V4.x. V4 has not been trained. We
 state expected outcomes as falsifiable hypotheses with pre-registered go/no-go gates.
 
 ---
@@ -44,7 +46,8 @@ at 157M parameters, knowledge stays thin and val-loss gains did not move chat fa
 
 The project owner set four goals for V4 under hard constraints: keep ~157M parameters; keep one
 densely shared model for text and images (early fusion, no separate vision tower); keep CPU
-inference in the C# engine; train only on Colab at ~200 compute units per month. The goals are
+inference in the C# engine; train only on Colab, within the 249 compute units available at the
+start (December 2026), on a G4 runtime. A size increase of ~1.5% (to ~159.5M) was accepted. The goals are
 better reasoning per token through looping, much longer context, image understanding, and more
 and better training tokens for code and tool use.
 
@@ -311,7 +314,7 @@ With s_r = 0, p_r = 0 and β_r = 1 the update reduces to x_r = h_r, which is V3 
 initialize b_r high (e.g. +5, σ ≈ 0.993) so the retrofit starts at V3's function; GLM-5.4's gate [1]
 is used in a retrofit too, whereas Inkling 2 Mini's closed-start gate [15] suits loops introduced
 from scratch. Re-injection follows Huginn, Dory1.0 and Inkling 2 Mini [4, 16, 15], and the loop-index
-embedding follows ELR [8]. Training samples R ∈ {1, 2, 3, 4} with p ≈ (0.15, 0.45, 0.25, 0.15) (mean
+embedding follows ELR [8]. Training samples R ∈ {1, 2, 3, 4} with p ≈ (0.20, 0.45, 0.25, 0.10) (mean
 2.4) on every forward call, with full backpropagation through all passes, because truncation lowers
 φ from 0.46 to 0.38 [6]. Mean block executions rise from 30 to 34 per token (+13%). The two core
 attention blocks keep a separate KV cache per pass: Nanbeige found shared KV hurt quality [17], and
@@ -390,52 +393,69 @@ portability, comparability). Muon + AdamW and WSD stay.
 
 ### 5.1 Phases
 
-All phases start from a go decision by the project owner and run on Colab. Token budgets and unit
-costs are **estimates**; Phase 0 replaces them with measurements.
+All phases start from a go decision by the project owner and run on Colab, on a G4, within a hard
+cap of **249 compute units**. Token budgets and unit costs are **estimates**; Phase 0 replaces them
+with measurements. If measured rates are worse than assumed, the token budgets shrink; the unit cap
+does not grow.
 
 | phase | work | new tokens | G4 units | gate |
 |---|---|---|---|---|
-| 0 Measure | G4 throughput/memory at seq 4k/16k/32k ± partial checkpointing; FLA-kernel trial; V3 baselines (passkey/NIAH/MQAR 1k–4k, R = 1–4 sweep, HellaSwag/ARC/PIQA vs SmolLM2-135M, closed-book known/unknown, BFCL subset, PKM-off) | ~0 | 20–30 | measured rates replace planning numbers |
-| 1 Pilots | ~100M-token arms: control ×2 seeds, loop package, attention package, data arm; vision feasibility (~0.3B caption tokens, 30% text replay) | ~0.8B | 110–130 | adopt only above seed noise, no domain regression; loop: R3 < R2; vision: VIG-global > 0 and CIDEr above a text-only baseline |
-| 2 Knowledge stable | adopted packages, quality mix, seq 4–8k; keep pre-decay checkpoint | ~2.5B | ~340 | val_mean and benchmarks improve each 0.5B; no late plateau |
-| 3 Long context | ~0.2B NoPE+log vs RoPE-ABF A/B; 0.8B at 16k; 1.0B at 32k | ~1.8B | ~320 | NIAH-single ≥ 90% at 32k; multi-key reported; short regression ≤ 1–2%; text-only release possible |
-| 4 Vision joint | alignment top-up; joint CPT ≥ 40% text; distillation on | ~2.5–3B | 440–530 | POPE ≥ 70; text regression in tolerance; TextVQA < 10 after SFT → fallback ladder |
-| 5 Anneal, SFT, release | 0.6B anneal; SFT with calibrated refusals, tool traces, vision subsample; Roost re-teach; GGUF; parity at 32k | ~0.6B + SFT | ~120 | V3 chat counters no worse; BFCL simple/parallel and When2Call improve; f16 parity passes |
-| total | | ~8.2–8.7B | ~1,350–1,470 | ~7 months, Dec 2026 – ~Jun 2027 |
+| 0 Measure | G4 throughput/memory at seq 4k/16k/32k ± partial checkpointing; FLA-kernel trial (adopted only if ≥10% more tokens/unit with loss and logit parity); V3 baselines (passkey/NIAH/MQAR 1k–4k, R = 1–4 sweep, HellaSwag/ARC/PIQA, closed-book known/unknown, BFCL subset, PKM-off) | 0 | 8 | measured rates replace planning numbers |
+| data prep | download/tokenize on a CPU runtime; SigLIP2-B teacher features on the G4 | 0 | 5 | shards complete |
+| 1 Smoke pilot | control vs full retrofit package, ~75M tokens each from V3; ~20M-token vision smoke run | ~0.17B | 24 | package within +0.3% val_mean of control, better on synthetic probes, R3 < R2; vision distillation loss falls |
+| 2 Knowledge, code, tools | quality mix at seq 4k; keep pre-decay checkpoint | ~0.80B | 108 | val_mean improves each 0.2B; no domain regression |
+| 3 Vision joint (experimental) | ≥ 50% text; captions, FineVision QA, interleaved; distillation on | ~0.13B | 20 | text regression ≤ 1%; CIDEr above text-only, else vision is dropped from V4 |
+| 4 Long context | NoPE+log vs RoPE-ABF A/B (2 × 25M at 8k); 0.17B at 16k; 0.08B at 32k | ~0.30B | 59 | NIAH-single ≥ 90% at 16k; 32k reported; short regression ≤ 1–2% |
+| 5 Decay, SFT, release | 0.05B decay; SFT with calibrated refusals, tool traces; Roost re-teach; GGUF; parity | ~0.08B | 11 | V3 chat counters no worse; BFCL simple/parallel and When2Call improve; f16 parity |
+| evals + reserve | | — | 14 | |
+| total | | ~1.48B (~1.4B in the final model) | **249** | ~25 G4-hours |
 
-The G4 estimates assume ~125 units per 1B tokens at seq 4k (~135 with evals and Drive saves), with
-30% contingency on Phases 3–4. Cumulative tokens at the end: ~13B (4.76B + new), about 80 per
-parameter.
+The G4 estimates assume ~135 units per 1B tokens at seq 4k (including evals and Drive saves), with
+contingency multipliers of ×1.35 at 16k, ×1.6 at 32k and ×1.1 for image tokens. Cumulative tokens at
+the end: ~6.2B (4.76B + ~1.4B), about 39 per parameter.
+
+**Consequences of the cap.**
+- **Knowledge:** the new-token count is close to V3 step 4's 1.49B, which lowered val_mean by 2.3%
+  but did not move chat fact accuracy.
+- **Long context:** 0.30B tokens is below the 0.5–5B used in the literature [30, 34], so the target
+  is 16k, with 32k reported only.
+- **Vision:** 0.13B multimodal tokens is far below the ~1B at which encoder-free models learned
+  general image content [20], so vision is experimental and gated.
+- **Pilot:** a single combined pilot cannot attribute gains to individual retrofits.
+- **Deferred:** the unconstrained plan (~8.2–8.7B new tokens, ~1,400 G4 units, ~13B cumulative)
+  becomes the V4.x continuation from the Phase 2 pre-decay checkpoint.
 
 ### 5.2 Data mixtures
 
 | phase | mixture (starting point, adapted from [40, 46, 33, 25]; not Kestrel-validated) |
 |---|---|
-| 2 | edu web (FineWeb-Edu ≥ 3 + DCLM 60/40) 35%; synthetic QA/rephrased web (Nemotron-CC HQ, Ultra-FineWeb-L3) 15%; Cosmopedia v2 8%; code (Stack-Edu, Python-Edu) 25%; FineMath 8%; Wikipedia 5%; replay 4% |
-| 3 | ~60% long documents (per-repo code, books, long web/arXiv), ~37–39% short quality data, 1–3% synthetic recall (MQAR, key-value, copy); cross-document masking; GLA state reset at document boundaries |
-| 4 | ≥ 40% text (including long documents), ~35% captions and OCR-heavy captions, ~15% interleaved, ~10% FineVision QA |
+| 2 | edu web (FineWeb-Edu top tiers + DCLM 60/40) 35%; synthetic QA/rephrased web (Nemotron-CC HQ, Ultra-FineWeb-L3) 15%; Cosmopedia v2 8%; code (Stack-Edu, Python-Edu) 25%; FineMath 8%; Wikipedia 5%; replay 4% |
+| 3 | ≥ 50% text, ~30% captions and OCR-heavy captions, ~10% interleaved, ~10% FineVision QA |
+| 4 | ~60% long documents (per-repo code, books, long web/arXiv), ~38% short quality data, ~2% synthetic recall (MQAR, key-value, copy); cross-document masking; GLA state reset at document boundaries |
 | 5 anneal | FineWeb-Edu ≥ 4 + Ultra-FineWeb-L3 QA 30%; Stack-Edu Python + OpenCoder anneal 25%; Cosmopedia + Wikipedia 15%; instruction/tool/code-exec formats 15%; FineMath-4+ 10%; replay 5% |
 | 5 SFT | V3 SFT mix + refusals built from V4-base's own closed-book errors [52] + removal of facts the base cannot answer [53] + tool and code-exec traces + FineVision subsample (completion-only loss) |
 
-The warm start re-warms the learning rate with ~5% replay [51]. UltraFeedback DPO is excluded; if a
-preference stage is used, it is length-controlled SimPO/APO [54, 55].
+The warm start re-warms the learning rate with ~5% replay [51]. UltraFeedback DPO is excluded. The
+249-unit budget leaves no room for a preference or RL stage; if one is added in V4.x, it is
+length-controlled SimPO/APO [54, 55].
 
 ### 5.3 Compute in units and FLOPs
 
-**Units.** Measured V3 rates give 104–115 units per 1B tokens on an A100 and 119–127 on a G4
-(arithmetic from 22–23.5k tok/s at ~10.05 units/hour). At 200 units/month that is ~1.74–1.92B tokens
-on an A100 and ~1.57–1.68B on a G4 (~1.48B at the plan's 135 units/1B). The project owner chose the
-G4, which needs ~20–30% fewer hours per token but costs 13–21% more units per token; the same plan on an
-A100 would cost an estimated ~1,150–1,350 units (~6 months) instead of ~1,400 (~7 months). The G4's
-96 GB may allow lighter checkpointing, which could close the gap; this is unmeasured and is the
-first thing Phase 0 measures.
+**Units.** Measured V3 rates give 104–115 units per 1B tokens on an A100. Arithmetic from 22–23.5k
+tok/s at ~10.05 units/hour gives 119–127 on a G4. The project owner fixed the V4 budget at the 249
+units available, all on a G4: ~24.8 G4-hours, or ~1.48B tokens at the plan's 135 units/1B. The G4
+needs ~20–30% fewer hours per token but costs 13–21% more units per token. The same 249 units on an
+A100 would have bought ~1.6–1.75B tokens. The G4's 96 GB may allow lighter checkpointing, which
+could close that gap; this is unmeasured and is the first thing Phase 0 measures. Faster
+(flash-linear-attention) GLA kernels are adopted only if a ~2-unit trial shows ≥10% more tokens per
+unit with loss and logit parity.
 
 **FLOPs.** Forward cost per token is ≈ (10 + 10R) × ~10.46 MFLOPs per block + ~63 MFLOPs for the tied
-LM head: ~377 MFLOPs at R = 2 and ~419 MFLOPs at mean R = 2.4. Training at ~3× forward is
-~1.26 GFLOP/token, so ~8B new tokens is **~1.0e19 FLOPs**, excluding attention-score FLOPs and
+LM head: ~377 MFLOPs at R = 2 and ~403 MFLOPs at mean R = 2.25. Training at ~3× forward is
+~1.21 GFLOP/token, so ~1.48B new tokens is **~1.8e18 FLOPs**, excluding attention-score FLOPs and
 checkpoint recomputation. At 32k, attention scores add ~42 MFLOPs per attention execution per token
 (~7.8 executions at mean R), comparable to the rest of the forward pass. The whole V4 budget sits
-about four orders of magnitude below the ~1e22-FLOP point where encoder-free vision is projected to
+nearly four orders of magnitude below the ~1e22-FLOP point where encoder-free vision is projected to
 catch up with pretrained encoders [19].
 
 ---
@@ -475,9 +495,9 @@ would falsify it.
 |---|---|---|---|---|
 | H1 | The loop package makes R a quality dial at 157M | Huginn's "ignore the state" failure [4]; ELR's gated update and loop-index conditioning remove the one-loop tax [8]; GLM-5.4 needed a gate for stability [1]; Kestrel's R3 ≈ R2 today | loop_gain R3 < R2 and R4 ≤ R3 on reasoning probes; R=1 quality preserved | Phase 1 loop arm gives R3 ≥ R2 |
 | H2 | Looping helps reasoning and multi-hop more than knowledge | ~2 bits/param looped or not [5]; GLM-5.4: +11.3 AIME25, +8.7 GPQA vs +3.4 MMLU-Pro [1] | gains concentrate in two-hop/multi-hop and math probes; closed-book QA moves little | knowledge QA gains exceed reasoning gains |
-| H3 | NoPE + log scaling + 32k training gives reliable single-needle retrieval to 32k | 776M GLA-NoPE hybrid 100% NIAH-SK1 4k–64k [30]; Kimi Linear NoPE 84.3 vs RoPE 78.8 [29]; Stuffed Mamba [32] | NIAH-single ≥ 90% at 32k; multi-key weaker; short-context loss within 1–2% | NIAH-single < 90% at 32k after Phase 3, in both A/B arms |
+| H3 | NoPE + log scaling + 16k/32k training gives reliable single-needle retrieval to 16k | 776M GLA-NoPE hybrid 100% NIAH-SK1 4k–64k [30]; Kimi Linear NoPE 84.3 vs RoPE 78.8 [29]; Stuffed Mamba [32] | NIAH-single ≥ 90% at 16k (32k reported); multi-key weaker; short-context loss within 1–2% | NIAH-single < 90% at 16k after Phase 4, in both A/B arms |
 | H4 | More quality tokens lower loss with diminishing returns but move chat facts little | Chinchilla-shaped fits [45]: ~0.15 nats for 4.76B → 10B with dense-transformer constants; V3 step 4 (−2.3% val_mean, facts flat) | val_mean falls each 0.5B in Phase 2; chat facts change little without tools and calibrated refusals | val_mean plateaus early (late-plateau risk at d = 640 [44]) |
-| H5 | Encoder-free vision at ~1e19 FLOPs reaches basic captioning/VQA but weak OCR | early fusion wins from scratch at small scale [18]; encoder-free lags pretrained encoders below ~1e22 FLOPs [19]; layout stays near 0.04–0.07 nats [20] | VIG-global > 0 early; POPE ≥ 70; TextVQA in the 10–30 range (opinion from the notes) | VIG-global ≈ 0 after Phase 1, or POPE < 70 after Phase 4 |
+| H5 | Encoder-free vision with ~0.07B image tokens (~2e18 total FLOPs) reaches basic captioning/VQA but weak OCR | early fusion wins from scratch at small scale [18]; encoder-free lags pretrained encoders below ~1e22 FLOPs [19]; layout stays near 0.04–0.07 nats [20] | VIG-global > 0 early; POPE ≥ 70; TextVQA in the 10–30 range (opinion from the notes) | VIG-global ≈ 0 after Phase 1, or POPE < 70 after Phase 5 SFT |
 | H6 | SigLIP2 feature distillation raises layout information | EVE's training-only supervision [27]; the deficit is layout [20] | VIG-layout higher with distillation than without at equal tokens | no VIG-layout difference in the Phase 1 pilot |
 | H7 | One tool format plus constrained decoding gives usable single and parallel calls | 1–1.5B models reach high single-call AST but 15.6–36.0% multi-turn [57, 58]; SmolLM2 dropped tool SFT at 135M [40] | BFCL simple/parallel AST and When2Call improve over V3; JSON validity near 100% with constraints | no BFCL or When2Call improvement over V3 |
 | H8 | The attention retrofits help little on benchmarks but are visible on probes | differences "can all but disappear" at 1.3B/100B tokens [62]; gate, value residual and Canon gains measured at ≥1.7B [59, 60, 62] | small or no benchmark change; possible gains on MQAR and stability | probes and seed-controlled loss show no gain (then they are dropped) |
@@ -493,7 +513,7 @@ would falsify it.
 - **Compute.** Throughput at 16k–32k and with image tokens is unmeasured; budgets scale with it.
   `torch.compile` graph-breaks on the GLA chunk loop, and the only route to more tokens per unit (FLA
   kernels) conflicts with the project's "no custom kernels" rule.
-- **Vision may fail.** At ~1e19 FLOPs, encoder-free vision is expected to be weak on layout and OCR.
+- **Vision may fail.** At ~2e18 FLOPs with ~0.07B image tokens, encoder-free vision is expected to be weak on layout and OCR.
   The plan targets captioning and simple VQA, pre-registers a fallback ladder, and keeps a text-only
   release point. The evidence-backed fallback (frozen SigLIP2-B + projector, +~86M parameters) breaks
   both user constraints.
