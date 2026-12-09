@@ -487,11 +487,18 @@ def main():
         args.no_shared_p2 = True
         if not done(st, "base_v3"):
             status("V3 baselines on the V4 eval suite")
-            sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {V3_BASE} --label v3_base "
-               f"--out {EV}/local_v3_base.json --tasks bench probes loops niah --data-dir {VAL5B}", "evals.log")
-            sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {v3f} --label v3_final "
-               f"--out {EV}/local_v3_final.json --tasks tools niah --lengths 1024,4096,8192,16384 "
-               f"--niah-per 6", "evals.log")
+
+            def have(label):                  # a restart must not redo a finished eval
+                f = f"{EV}/local_{label}.json"
+                return os.path.exists(f) and label in json.load(open(f))
+            if not have("v3_base"):
+                sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {V3_BASE} --label v3_base "
+                   f"--out {EV}/local_v3_base.json --tasks bench probes loops niah --data-dir {VAL5B}",
+                   "evals.log")
+            if not have("v3_final"):
+                sh(f"{sys.executable} -u -m scripts.eval_v4 --ckpt {v3f} --label v3_final "
+                   f"--out {EV}/local_v3_final.json --tasks tools niah --lengths 1024,4096,8192,16384 "
+                   f"--niah-per 6", "evals.log")
             finish(st, "base_v3", where="colab")
     if args.local_gpu:
         submit_local("base_v3_base", dict(
