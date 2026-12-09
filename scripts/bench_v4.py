@@ -194,8 +194,11 @@ def main():
                 break
             batch = smaller(batch)
 
+    cap_gb = 0.9 * torch.cuda.get_device_properties(0).total_memory / 2**30   # 10% headroom
+
     def best(seq, gla):
-        ok = [r for r in res["runs"] if r["seq"] == seq and r["gla"] == gla and "tok_s" in r]
+        ok = [r for r in res["runs"] if r["seq"] == seq and r["gla"] == gla and "tok_s" in r
+              and r["peak_gb"] <= cap_gb]
         return max(ok, key=lambda r: r["tok_s"]) if ok else None
 
     gate = {"speed": False, "match": False, "parity": False, "engine": True}
@@ -226,12 +229,12 @@ def main():
                     out = subprocess.run(
                         [sys.executable, "-u", "-m", "scripts.bench_v4", "--ckpt", args.ckpt, "--data-dir",
                          args.data_dir, "--out", "-", "--match-leg", gla, "--match-batch", str(bm),
-                         "--match-every", str(best(4096, gla)["ckpt_every"]),
+                         "--match-every", "1",     # checkpointing does not change the loss
                          "--match-steps", str(args.match_steps)],
-                        capture_output=True, text=True).stdout
-                    line = [x for x in out.splitlines() if x.startswith("MATCH_LEG ")]
+                        capture_output=True, text=True)
+                    line = [x for x in out.stdout.splitlines() if x.startswith("MATCH_LEG ")]
                     if not line:
-                        raise RuntimeError(f"{gla} leg failed: {out[-300:]}")
+                        raise RuntimeError(f"{gla} leg failed: {(out.stdout + out.stderr)[-300:]}")
                     losses[gla] = json.loads(line[-1][10:])["loss"]
                 gate["match_loss_last30"] = losses
                 gate["match"] = abs(losses["fla"] - losses["torch"]) / losses["torch"] <= 0.005
