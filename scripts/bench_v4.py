@@ -19,6 +19,8 @@ import argparse
 import gc
 import json
 import os
+import subprocess
+import sys
 import time
 
 import torch
@@ -112,7 +114,22 @@ def main():
     ap.add_argument("--match-steps", type=int, default=80)
     ap.add_argument("--seqs", default="4096,16384,32768", help="sequence lengths to measure")
     ap.add_argument("--no-fla", action="store_true", help="torch GLA only (e.g. Windows, no Triton)")
+    ap.add_argument("--match-leg", default=None, help="internal: one kernel's leg of the match test")
+    ap.add_argument("--match-batch", type=int, default=2)
+    ap.add_argument("--match-every", type=int, default=1)
     args = ap.parse_args()
+    if args.match_leg:                  # runs in its own process: a clean GPU for each kernel
+        from kestrel.data import CurriculumLoader
+        from kestrel.train import parse_mix
+        device = torch.device("cuda")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+        m, _ = build(ck, PACKAGE, args.match_leg, args.match_every, device)
+        data = CurriculumLoader(args.data_dir, 4096, args.match_batch, device, 7,
+                                stages=[(1.01, parse_mix("web=1,know=1,code=1"))])
+        r = timed_steps(m, 4096, args.match_batch, args.match_steps, device, data=data, seed=7, warm=0)
+        print("MATCH_LEG", json.dumps({"gla": args.match_leg, "loss": sum(r["losses"][-30:]) / 30}), flush=True)
+        return
     seqs = [int(x) for x in args.seqs.split(",")]
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -199,20 +216,23 @@ def main():
                                      for p in par.values() for r in (1, 4))
             except Exception as e:
                 gate["parity_error"] = str(e)[:300]
-            from kestrel.data import CurriculumLoader
-            from kestrel.train import parse_mix
             losses = {}
             bm = min(best(4096, g)["batch"] for g in ("torch", "fla"))   # same data for both kernels
             gate["match_batch"] = bm
+            ck = None
+            free()
             try:
                 for gla in ("torch", "fla"):
-                    m, _ = build(ck, PACKAGE, gla, best(4096, gla)["ckpt_every"], device)
-                    data = CurriculumLoader(args.data_dir, 4096, bm, device, 7,
-                                            stages=[(1.01, parse_mix("web=1,know=1,code=1"))])
-                    r = timed_steps(m, 4096, bm, args.match_steps, device, data=data, seed=7, warm=0)
-                    losses[gla] = sum(r["losses"][-30:]) / 30
-                    m = r = None
-                    free()
+                    out = subprocess.run(
+                        [sys.executable, "-u", "-m", "scripts.bench_v4", "--ckpt", args.ckpt, "--data-dir",
+                         args.data_dir, "--out", "-", "--match-leg", gla, "--match-batch", str(bm),
+                         "--match-every", str(best(4096, gla)["ckpt_every"]),
+                         "--match-steps", str(args.match_steps)],
+                        capture_output=True, text=True).stdout
+                    line = [x for x in out.splitlines() if x.startswith("MATCH_LEG ")]
+                    if not line:
+                        raise RuntimeError(f"{gla} leg failed: {out[-300:]}")
+                    losses[gla] = json.loads(line[-1][10:])["loss"]
                 gate["match_loss_last30"] = losses
                 gate["match"] = abs(losses["fla"] - losses["torch"]) / losses["torch"] <= 0.005
             except Exception as e:
