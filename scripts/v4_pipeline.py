@@ -380,7 +380,7 @@ def evalv4(ckpt, label, tasks, extra=""):
 
 # ------------------------------------------------------------------ budget
 
-def plan_tokens(st, units_left, p0):
+def plan_tokens(st, units_left, p0, spent=None):
     """Fit Phases 1-4 into the units left (docs/14 §5): measured tok/s replaces estimates;
     if the cost is over, Phase 2 and the 16k/32k stages shrink; if under, they grow
     (Phase 2 up to x1.3, 16k up to x1.3)."""
@@ -390,8 +390,11 @@ def plan_tokens(st, units_left, p0):
         return tokens / (tps / 1.08) / 3600 * UNITS_PER_HOUR      # 8% for evals + saves
     base = dict(p1=75e6, p2=0.80e9, ab=25e6, p16=0.24e9, p32=0.13e9, p4=0.05e9, sft=35e6)
     fixed = 2 + 1.5 + 3 + 2 + 1.5 + 8           # arm evals, A/B evals, final evals, roost+export, smoke, reserve
+    fixed *= max(1.0, UNITS_PER_HOUR / 6.7)     # those were sized for a ~6.7 units/hour GPU
+    spent = spent or {}               # a replan mid-run: tokens already trained are already paid for
     def total(t):
-        return (cost(2 * t["p1"], 4096) + cost(t["p2"], 4096) + cost(2 * t["ab"], 8192)
+        return (cost(2 * max(0, t["p1"] - spent.get("p1", 0)), 4096)
+                + cost(max(0, t["p2"] - spent.get("p2", 0)), 4096) + cost(2 * t["ab"], 8192)
                 + cost(t["p16"], 16384) + cost(t["p32"], 32768) + cost(t["p4"], 16384)
                 + cost(t["sft"], 16384))
     avail = units_left - fixed
@@ -402,6 +405,7 @@ def plan_tokens(st, units_left, p0):
         while total(t) > avail and k > 0.3:
             k -= 0.02
             t["p2"], t["p16"], t["p32"] = base["p2"] * k, base["p16"] * k, base["p32"] * max(k, 0.5)
+            t["p2"] = max(t["p2"], spent.get("p2", 0) + 50 * TOK_STEP)
     else:
         for _ in range(30):
             n = dict(t)
@@ -489,7 +493,16 @@ def main():
         p0 = st["phase0_gpu"][tag]
         log("phase 0 for this GPU", json.dumps(p0))
     if "plan" not in st or args.replan:
-        st["plan"] = plan_tokens(st, args.units_left - 4, p0)
+        spent = {}
+        if done(st, "p1_pkg") and done(st, "p1_ctrl"):
+            spent["p1"] = 75e6
+        if done(st, "p2"):
+            spent["p2"] = st["plan"]["p2"]
+        elif os.path.exists(f"{RUNS}/p2/ckpt.pt"):
+            n1_old = max(50, int(st.get("plan", {}).get("p1", 75e6)) // TOK_STEP)
+            spent["p2"] = max(0, ck_step(f"{RUNS}/p2/ckpt.pt") - V3_STEP - n1_old) * TOK_STEP
+        st["plan"] = plan_tokens(st, args.units_left - 4, p0, spent)
+        st["plan"]["spent_at_plan"] = spent
         save_state(st)
     plan = st["plan"]
     log("plan", json.dumps(plan))
