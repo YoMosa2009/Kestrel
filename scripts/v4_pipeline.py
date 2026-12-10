@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -473,6 +474,20 @@ def main():
     p0 = st["phase0"]["decision"]
     if p0.get("gla_impl") == "fla":
         sh("pip -q install --no-deps flash-linear-attention==0.6.1 fla-core==0.6.1 einops", check=False)
+    p0_gpu = json.load(open(f"{EV}/phase0.json")).get("gpu", "")
+    if gpu and gpu != p0_gpu:
+        # a different GPU (e.g. the L4 session ended and an A100 came up): same kernel decision,
+        # but batch sizes, checkpointing and tok/s are re-measured for this GPU (a few minutes)
+        tag = re.sub(r"[^A-Za-z0-9]+", "_", gpu).strip("_")
+        st.setdefault("phase0_gpu", {})
+        if tag not in st["phase0_gpu"]:
+            status(f"phase 0 again for {gpu}: throughput with gla={p0['gla_impl']}")
+            sh(f"{sys.executable} -u -m scripts.bench_v4 --ckpt {V3_BASE} --data-dir {DATA} "
+               f"--out {EV}/phase0_{tag}.json --gla-only {p0['gla_impl']}", "phase0.log")
+            st["phase0_gpu"][tag] = json.load(open(f"{EV}/phase0_{tag}.json"))["decision"]
+            save_state(st)
+        p0 = st["phase0_gpu"][tag]
+        log("phase 0 for this GPU", json.dumps(p0))
     if "plan" not in st or args.replan:
         st["plan"] = plan_tokens(st, args.units_left - 4, p0)
         save_state(st)

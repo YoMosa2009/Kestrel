@@ -114,6 +114,8 @@ def main():
     ap.add_argument("--match-steps", type=int, default=80)
     ap.add_argument("--seqs", default="4096,16384,32768", help="sequence lengths to measure")
     ap.add_argument("--no-fla", action="store_true", help="torch GLA only (e.g. Windows, no Triton)")
+    ap.add_argument("--gla-only", default=None, choices=("torch", "fla"),
+                    help="measure this kernel only and keep its earlier gate decision (new GPU, same code)")
     ap.add_argument("--match-leg", default=None, help="internal: one kernel's leg of the match test")
     ap.add_argument("--match-batch", type=int, default=2)
     ap.add_argument("--match-every", type=int, default=1)
@@ -153,13 +155,16 @@ def main():
         res["fla_error"] = str(e)[:300]
     have_fla = have_fla and not args.no_fla
     gla_opts = ["torch", "fla"] if have_fla else ["torch"]
+    if args.gla_only:
+        gla_opts = [args.gla_only]
 
-    start = {4096: 16, 8192: 8, 16384: 4, 32768: 2}
+    big = torch.cuda.get_device_properties(0).total_memory > 60 * 2**30     # A100/H100 80 GB
+    start = {4096: 48, 8192: 24, 16384: 12, 32768: 6} if big else {4096: 16, 8192: 8, 16384: 4, 32768: 2}
     plan = []
     for seq in seqs:
         evs = (1, 2, 0) if seq <= 8192 else (1, 2)
         plan += [(seq, start.get(seq, max(1, 65536 // seq)), e, g) for g in gla_opts for e in evs]
-    ladder = (16, 12, 8, 6, 4, 3, 2, 1)   # every size divides the 196,608-token step at 4k-32k
+    ladder = (48, 24, 16, 12, 8, 6, 4, 3, 2, 1)   # every size divides the 196,608-token step at 4k-32k
 
     def smaller(b):
         return next((x for x in ladder if x < b and (TOK_STEP // seq) % x == 0), 1)
@@ -202,7 +207,9 @@ def main():
         return max(ok, key=lambda r: r["tok_s"]) if ok else None
 
     gate = {"speed": False, "match": False, "parity": False, "engine": True}
-    if have_fla:
+    if args.gla_only:
+        gate = {"reused": True, "speed": True, "match": True, "parity": True, "engine": True}
+    elif have_fla:
         sp = {}
         for seq in [x for x in (4096, 16384) if x in seqs]:
             bt, bf = best(seq, "torch"), best(seq, "fla")
@@ -242,7 +249,7 @@ def main():
                 gate["match_error"] = f"{type(e).__name__}: {str(e)[:200]}"
                 free()
     adopt = have_fla and all(gate[k] for k in ("speed", "match", "parity", "engine"))
-    gla = "fla" if adopt else "torch"
+    gla = args.gla_only or ("fla" if adopt else "torch")
     decision = {"gla_impl": gla, "kernel_gate": gate}
     for seq in seqs:
         b = best(seq, gla)
