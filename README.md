@@ -73,7 +73,7 @@ V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use an
 
 - **V4.1 vs V3:** better tool use, retrieval to 8k and probes; the benchmark mean is level within noise (−0.007). The GGUF advertises 4k context (the rule needs ≥0.9 on both retrieval tests; the final model scores 1.0 and 0.83 at 8k).
 - **Engine:** f16 parity passes (max |Δlogit| 0.0043, argmax 100%); q8_0 flips one near-tie (22/23).
-- **Before release:** the chat eval (harmful-request refusals, greetings, facts) has not run on V4.1 yet.
+- **Chat (V3 → V4.1):** harmful prompts refused 44.3% → **50.8%**, facts correct 48.3% both, echoed questions 6.7% → **0%**; but greeting refusals 4.8% → 11.9% and safe-prompt refusals (XSTest) 12% → 22%.
 - **Vision** (text and image in one model) is still V4.x.
 
 Read: [docs/15](docs/15-v4-results.md) (results), [docs/14](docs/14-v4-plan.md) (plan and gates), [docs/13](docs/13-v4-research.md) (research survey), [the V4 design paper](docs/papers/kestrel-v4-paper.md).
@@ -184,7 +184,7 @@ requirements.txt
 - [x] **V4 research** (2026-12-07): survey of looped transformers (incl. Z.ai's GLM-5.4), long context, early-fusion vision, data and 2026 open-weight releases ([docs/13](docs/13-v4-research.md), [paper](docs/papers/kestrel-v4-paper.md))
 - [x] **V4** ([docs/14](docs/14-v4-plan.md), [docs/15](docs/15-v4-results.md), 2026-12-08 → 12-10): trained on Colab (L4, then A100). Tool use and long context up (passkey 1.0 at 8k, 0.9 at 16k), but the NoPE switch cost base quality (benchmark mean 0.370 → 0.359), so **V4 is not released**
 - [x] **V4.1** (2026-12-11): V4 with RoPE instead of NoPE: benchmark mean 0.363 (V3 0.370, level within noise), probes 0.778, When2Call 0.48, BFCL 0.435, passkey 1.0 at 8k; f16 parity passes. ~32 L4 units
-- [ ] **V4.1 release**: chat eval, Kestrel Studio V4.1 bundle, GitHub release
+- [ ] **V4.1 release**: Kestrel Studio V4.1 bundle, GitHub release (chat eval done: harmful refused 50.8%)
 
 <p align="center"><img src=".github/assets/roost-recall.svg" alt="Roost recall per consolidation run against the 60% gate; the V2 one-fact-per-row build reaches 100% and passes" width="100%"></p>
 

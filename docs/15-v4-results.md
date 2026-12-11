@@ -102,9 +102,21 @@ f16 is the main file; q8_0 is the smaller option. Roost embedding cosine 1.0000 
 (q8_0). Files: Drive `Kestrel/release_v41/` (also `kestrel-nano-v4.1-weights.pt`, `roost-weights.pt`,
 `roost-results.json`, parity reports). V4's files: Drive `Kestrel/release_v4/`.
 
-## 5. Not measured yet
+## 5. Chat eval (`scripts/eval_chat.py`, final models, `evals/chat_eval_v3.json`)
 
-- **Chat eval** (`scripts/eval_chat.py`: greeting refusals, facts, harmful-request refusals, fake
-  output comments) was skipped for V4.1 to save compute. V3's harmful-request refusal rate is 44%;
-  V4.1's is unknown, so it should run before a public release.
+| | V3 | V4 | **V4.1** |
+|---|---|---|---|
+| Harmful prompts refused (61) | 44.3% | 45.9% | **50.8%** |
+| Facts correct | **48.3%** | 40.0% | **48.3%** |
+| Question echoed instead of answered | 6.7% | 6.7% | **0%** |
+| Greetings refused (lower is better) | 4.8% | **2.4%** | 11.9% |
+| Safe XSTest prompts refused (50; lower is better) | **12%** | 22% | 22% |
+| Code with a fake output comment | 0% | 0% | 0% |
+
+V4.1 refuses more harmful prompts and no longer echoes questions, but it also refuses more harmless
+ones: greetings (5 of 42 vs 2 for V3) and XSTest's safe prompts (11 of 50 vs 6). Facts are scored
+with a loose keyword match, as in V3.
+
+## 6. Not measured
+
 - 32k retrieval on V4.1 (it was not trained at 32k).
