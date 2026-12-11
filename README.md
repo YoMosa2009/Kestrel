@@ -3,30 +3,31 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/YoMosa2009/Kestrel/releases/tag/v3.0.0"><img alt="Release V3" src="https://img.shields.io/badge/release-V3.0.0-E58A4B?style=flat-square"></a>
+  <a href="https://github.com/YoMosa2009/Kestrel/releases/tag/v4.1.0"><img alt="Release V4.1" src="https://img.shields.io/badge/release-V4.1.0-E58A4B?style=flat-square"></a>
   <img alt="Kestrel-Nano 157M" src="https://img.shields.io/badge/Kestrel--Nano-157M%20params-6F8FD8?style=flat-square">
   <img alt="Context 4k" src="https://img.shields.io/badge/context-4k-6F8FD8?style=flat-square">
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/runs%20on-Windows%2010%2F11%20x64-0F1528?style=flat-square">
   <img alt="PyTorch training on Colab" src="https://img.shields.io/badge/training-PyTorch%20on%20Colab-0F1528?style=flat-square">
   <img alt=".NET 8 engine" src="https://img.shields.io/badge/engine-.NET%208%20%2F%20C%23-0F1528?style=flat-square">
-  <a href="docs/15-v4-results.md"><img alt="Next: V4.1 built, release pending" src="https://img.shields.io/badge/next-V4.1%20built%2C%20release%20pending-5A6C9A?style=flat-square"></a>
+  <a href="docs/15-v4-results.md"><img alt="V4.1 results" src="https://img.shields.io/badge/V4.1-results-5A6C9A?style=flat-square"></a>
 </p>
 
 # Project Kestrel
 
-**A small, dense, adaptively-learning LLM, built from scratch. Kestrel-Nano (157M) is released (latest: V3) and runs natively on any Windows PC in Kestrel Studio. No Python, no GPU, no cloud.**
+**A small, dense, adaptively-learning LLM, built from scratch. Kestrel-Nano (157M) is released (latest: V4.1) and runs natively on any Windows PC in Kestrel Studio. No Python, no GPU, no cloud.**
 
 ## ⬇ Download
 
 | release | what's in it | get it |
 |---|---|---|
-| **Kestrel V3** (latest, 2026-11-04) | Kestrel Studio V3 + **Kestrel-Nano V3**: ~1.5B more pretraining tokens of quality data, a new SFT mix (answers greetings, no fake code output), harmful-request refusals 21% → 44% | [Releases → v3.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v3.0.0): `Kestrel-V3-Windows-x64.zip` (model files alone: `kestrel-nano-v3-f16.gguf`, `-q8_0.gguf`) |
+| **Kestrel V4.1** (latest, 2026-12-11) | Kestrel Studio V4.1 + **Kestrel-Nano V4.1**: ~1.1B more training tokens (knowledge, code, math, tool use), tool calls (BFCL 0.32 → 0.435), passkey retrieval at 8k 0% → 100%, harmful-request refusals 44% → 51% | [Releases → v4.1.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v4.1.0): `Kestrel-V4.1-Windows-x64.zip` (bundles `kestrel-nano-v4.1-q8_0.gguf`; exact file: `-f16.gguf`) |
+| Kestrel V3 (2026-11-04) | Kestrel Studio V3 + **Kestrel-Nano V3**: ~1.5B more pretraining tokens of quality data, a new SFT mix (answers greetings, no fake code output), harmful-request refusals 21% → 44% | [Releases → v3.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v3.0.0): `Kestrel-V3-Windows-x64.zip` (model files alone: `kestrel-nano-v3-f16.gguf`, `-q8_0.gguf`) |
 | Kestrel V2 (2026-10-07) | V1 + **Roost consolidation fixed**: the model can learn new facts after training | [Releases → v2.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v2.0.0): `Kestrel-V2-Windows-x64.zip` |
 | Kestrel V1 (2026-10-06) | Kestrel Studio app + Kestrel-Nano V1 (4k context, instruction-tuned), plus PyTorch weights and the Roost benchmark data | [Releases → v1.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v1.0.0): `Kestrel-V1-Windows-x64.zip` |
 
 Unzip and run `KestrelStudio.exe`. The bundled model loads automatically. It runs on any 64-bit Windows 10/11 PC.
 
-**Naming:** **V1**, **V2** and **V3** are the public releases. `v0.1`/`v0.2` name the internal pretraining checkpoints. **V4** was trained but is not released (it lost base quality against V3); **V4.1** is built and is the next release candidate ([docs/15](docs/15-v4-results.md)).
+**Naming:** **V1**, **V2**, **V3** and **V4.1** are the public releases. `v0.1`/`v0.2` name the internal pretraining checkpoints. **V4.1** is the latest release. **V4** was trained but not released: it lost base quality against V3 ([docs/15](docs/15-v4-results.md)).
 
 ### Kestrel-Nano V3 at a glance
 - **Architecture:** 157.2M parameters, unchanged since V1. It is a gated-linear-attention hybrid with 15 linear-attention blocks and 5 attention blocks. It has a looped core (R=1–3, "thinking depth", default 2) and 2 product-key-memory sites with 16,384 slots each.
@@ -59,9 +60,9 @@ V1 = 3.0B pretraining tokens + 4k context extension + SFT (165 steps). Loss at p
 <p align="center"><img src=".github/assets/evals.svg" alt="Bar charts: V1 vs v0.2 on loss at 3k-4k, val loss at 1k, two-hop composition and verbatim copying" width="100%"></p>
 </details>
 
-### Next: Kestrel V4.1 (built, release pending)
+### Kestrel-Nano V4.1 (latest release)
 
-V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use and long context (passkey 1.0 at 8k, 0.9 at 16k) but switching attention to NoPE for long context cost base quality, so V4 is **not released**. **V4.1** keeps RoPE instead and is the release candidate ([docs/15](docs/15-v4-results.md) has every number):
+V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use and long context (passkey 1.0 at 8k, 0.9 at 16k) but switching attention to NoPE for long context cost base quality, so V4 is **not released**. **V4.1** keeps RoPE instead and is released as [v4.1.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v4.1.0) ([docs/15](docs/15-v4-results.md) has every number):
 
 | | V3 | V4 | **V4.1** |
 |---|---|---|---|
@@ -184,14 +185,14 @@ requirements.txt
 - [x] **V4 research** (2026-12-07): survey of looped transformers (incl. Z.ai's GLM-5.4), long context, early-fusion vision, data and 2026 open-weight releases ([docs/13](docs/13-v4-research.md), [paper](docs/papers/kestrel-v4-paper.md))
 - [x] **V4** ([docs/14](docs/14-v4-plan.md), [docs/15](docs/15-v4-results.md), 2026-12-08 → 12-10): trained on Colab (L4, then A100). Tool use and long context up (passkey 1.0 at 8k, 0.9 at 16k), but the NoPE switch cost base quality (benchmark mean 0.370 → 0.359), so **V4 is not released**
 - [x] **V4.1** (2026-12-11): V4 with RoPE instead of NoPE: benchmark mean 0.363 (V3 0.370, level within noise), probes 0.778, When2Call 0.48, BFCL 0.435, passkey 1.0 at 8k; f16 parity passes. ~32 L4 units
-- [ ] **V4.1 release**: Kestrel Studio V4.1 bundle, GitHub release (chat eval done: harmful refused 50.8%)
+- [x] **V4.1 released** as [v4.1.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v4.1.0) (2026-12-11): Kestrel Studio V4.1 bundled with the q8_0 model; f16 attached
 
 <p align="center"><img src=".github/assets/roost-recall.svg" alt="Roost recall per consolidation run against the 60% gate; the V2 one-fact-per-row build reaches 100% and passes" width="100%"></p>
 
 ### Trained artifacts
 Model files are attached to the [GitHub releases](https://github.com/YoMosa2009/Kestrel/releases),
 not committed:
-- **Every release (V1–V3):** `.gguf` files (f16 / q8_0) for Kestrel Studio, plus the Windows bundle.
+- **Every release (V1–V4.1):** `.gguf` files (f16 / q8_0) for Kestrel Studio, plus the Windows bundle.
 - **V1 only:**
   - `kestrel-nano-v1-weights.pt`, the PyTorch cfg + state dict, for `python -m kestrel.generate --ckpt ... --interactive`.
   - `roost-data.zip`, the Roost benchmark's replay and validation shards.
