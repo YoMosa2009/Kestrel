@@ -134,6 +134,6 @@ release) published 2026-11-04.**
   4,096. Files: Drive `Kestrel/release_v41/` (f16, q8_0, weights .pt, roost-weights.pt).
 - V4.1 chat eval (label `v41` in `evals/chat_eval_v3.json`): harmful refused 50.8% (V3 44.3%),
   facts 48.3%, greeting refusals 11.9% (V3 4.8%), XSTest safe refusals 22% (V3 12%).
-- **Before releasing V4.1:** build Studio (`StudioVersion` = "V4.1") with the f16 bundled, then tag `v4.1.0`.
+- **Before releasing V4.1:** build Studio (`StudioVersion` = "V4.1") with the **q8_0** bundled, then tag `v4.1.0`.
 - Compute rules now: Colab only, controlled through the colab-mcp tools (never computer use),
   no local GPU. A fresh runtime needs the Drive access grant by hand each time.

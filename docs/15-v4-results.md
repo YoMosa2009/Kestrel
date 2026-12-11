@@ -98,7 +98,7 @@ When2Call by class (final): tool_call 0.991, cannot_answer 0.245, request_for_in
 | `kestrel-nano-v4.1-f16.gguf` | 316 MB | cdfba029095f8b52b0c99ca2dd635c9f | max \|Δlogit\| 0.0043, argmax 23/23: **PASS** |
 | `kestrel-nano-v4.1-q8_0.gguf` | 169 MB | 5d1b51ce43725f7c6529303fe65f94fb | max \|Δlogit\| 0.119, argmax 22/23: **FAIL** (one near-tie flips) |
 
-f16 is the main file; q8_0 is the smaller option. Roost embedding cosine 1.0000 (f32/f16), 0.99996
+The Studio bundle ships q8_0 (smaller; chosen 2026-12-11); f16 is the exact file and is attached to the release. Roost embedding cosine 1.0000 (f32/f16), 0.99996
 (q8_0). Files: Drive `Kestrel/release_v41/` (also `kestrel-nano-v4.1-weights.pt`, `roost-weights.pt`,
 `roost-results.json`, parity reports). V4's files: Drive `Kestrel/release_v4/`.
 

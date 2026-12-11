@@ -72,7 +72,7 @@ V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use an
 | Passkey retrieval at 8k | 0 | **1.0** | **1.0** |
 
 - **V4.1 vs V3:** better tool use, retrieval to 8k and probes; the benchmark mean is level within noise (−0.007). The GGUF advertises 4k context (the rule needs ≥0.9 on both retrieval tests; the final model scores 1.0 and 0.83 at 8k).
-- **Engine:** f16 parity passes (max |Δlogit| 0.0043, argmax 100%); q8_0 flips one near-tie (22/23).
+- **Engine:** f16 parity passes (max |Δlogit| 0.0043, argmax 100%); q8_0 flips one near-tie (22/23). Studio V4.1 bundles q8_0 (169 MB); f16 is the exact file.
 - **Chat (V3 → V4.1):** harmful prompts refused 44.3% → **50.8%**, facts correct 48.3% both, echoed questions 6.7% → **0%**; but greeting refusals 4.8% → 11.9% and safe-prompt refusals (XSTest) 12% → 22%.
 - **Vision** (text and image in one model) is still V4.x.
 
