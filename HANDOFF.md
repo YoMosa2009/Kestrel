@@ -123,3 +123,16 @@ release) published 2026-11-04.**
 - Tested sampling that works best: R=2, temp 0.4–0.5, top-p 0.90, top-k 30, rep 1.15, max 256.
 - System prompt in use: "You are Kestrel-Nano, a small AI assistant made by MalxTech… If you do not
   know something, say so in one sentence." The last sentence encourages refusals; drop it in V3.
+
+## 8. V4 and V4.1 (2026-12-08 → 12-11), see docs/15
+- **V4** trained on Colab (L4, then A100 80 GB at 13.1 units/h) with `scripts/v4_pipeline.py`
+  (state in Drive `Kestrel/v4/state.json`). Tools and long context up, base quality down (NoPE).
+  **Not released.** Files: Drive `Kestrel/release_v4/`.
+- **V4.1** = V4 with RoPE from the Phase 3 RoPE arm (`scripts/v41.py`, keys `v41_*`), L4 only,
+  ~32 units. Base: bench 0.363 (V3 0.370), probes 0.778, val R2 1.677. Final: When2Call 0.48,
+  BFCL 0.435/0.19, passkey 1.0 at 8k. f16 parity PASS, q8_0 FAIL (1 near-tie). Advertised context
+  4,096. Files: Drive `Kestrel/release_v41/` (f16, q8_0, weights .pt, roost-weights.pt).
+- **Before releasing V4.1:** run `scripts/eval_chat.py` on it (harmful-request refusals unknown),
+  build Studio (`StudioVersion` = "V4.1") with the f16 bundled, then tag `v4.1.0`.
+- Compute rules now: Colab only, controlled through the colab-mcp tools (never computer use),
+  no local GPU. A fresh runtime needs the Drive access grant by hand each time.
