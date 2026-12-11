@@ -22,7 +22,7 @@ probes (kv recall, copy, two-hop) and val loss on V3's own val shards (`data_5b`
 | BFCL simple / parallel | 0.32 / 0.01 | 0.41 / 0.13 | **0.435 / 0.19** |
 | Passkey 4k / 8k / 16k / 32k | 0.5 / 0 / 0 / – | **1.0 / 1.0 / 0.9 / 0.4** | 1.0 / 1.0 / 0.5 / – |
 | kv retrieval 4k / 8k / 16k | 0 / 0 / 0 | – / 0.9 / 0.6 | 1.0 / 0.83 / 0.33 |
-| Advertised context (GGUF) | 4,096 | (see `release_v4`) | 4,096 |
+| Advertised context (GGUF) | 4,096 | 4,096 | 4,096 |
 
 - **V4.1 against V3:** better on probes, all three tool benchmarks and retrieval up to 8k. The
   benchmark mean is 0.007 lower, which is about one standard error (the per-task gaps go both ways:
@@ -30,8 +30,8 @@ probes (kv recall, copy, two-hop) and val loss on V3's own val shards (`data_5b`
   part of that is V4's different data mix, since those shards are V3's own training distribution.
 - **V4.1 against V4:** better on every base metric and every tool benchmark; V4 keeps the 16k–32k
   retrieval.
-- **Advertised context:** V4.1's GGUF says 4,096 because the pre-registered rule (passkey and kv both
-  ≥ 0.9) was applied to the base model, which scored low (passkey 0.2 at 4k). The final model
+- **Advertised context:** both V4 and V4.1 GGUFs say 4,096 because the context gate scores the base model before SFT. For V4.1 the pre-registered rule (passkey and kv both
+  ≥ 0.9) found a base model that scored low (passkey 0.2 at 4k). The final model
   retrieves well at 8k (passkey 1.0, kv 0.83), so 8k is usable but not claimed.
 
 ## 1. What ran
@@ -39,7 +39,7 @@ probes (kv recall, copy, two-hop) and val loss on V3's own val shards (`data_5b`
 | stage | V4 | V4.1 |
 |---|---|---|
 | Phase 0: throughput + kernel gate | flash-linear-attention GLA kernels **adopted**: 1.65× at 4k, 2.07× at 16k, loss match 2.0483 vs 2.0484, parity pass | same |
-| Phase 1: loop package vs control (75M tokens each) | package: val R2 1.6332, probes 0.752, R3/R4 no gain over R2 (1.6330/1.6331); control: 1.6344, 0.776. The final checkpoints have r_max=3, the control's setting: the loop package is **not adopted** | same |
+| Phase 1: loop package vs control (75M tokens each) | package: val R2 1.6332, probes 0.752, R3/R4 no gain over R2 (1.6330/1.6331); control: 1.6344, 0.776. Gate 1: val within 0.3% (pass), R3 beats R2 (pass), probes not worse (**fail**): the loop package is **not adopted** | same |
 | Phase 2: knowledge, code, tools at 4k | 784M tokens planned; end val R2 1.672, probes 0.749 | same (V4.1 starts from it) |
 | Phase 3 A/B at 8k (25M tokens each) | **NoPE** picked: retrieval mean 0.19 vs 0.06 | the **RoPE** arm (θ = 1e6) continues |
 | 16k | 1,196 steps (235M tokens) | 406 steps (80M), ~20% long data |
@@ -50,8 +50,8 @@ probes (kv recall, copy, two-hop) and val loss on V3's own val shards (`data_5b`
 | Tokens seen (final) | ~6.1B | 5.84B |
 | Compute | L4 (2.73 units/h) then A100 80 GB (13.1 units/h) | L4, ~11.8 h ≈ 32 units |
 
-The vision smoke test (Phase 1, `scripts/vision_smoke.py`) wrote `Kestrel/v4/evals/vision_smoke.json`
-on Drive; it is not summarized here.
+The vision smoke test (Phase 1, `scripts/vision_smoke.py`) exited with an error (rc 1) and wrote no
+result, so V4 has no vision measurement; the pipeline ran it with `check=False` and continued.
 
 ## 2. Why V4 lost base quality: NoPE
 
@@ -77,6 +77,9 @@ probes rise 0.711 → 0.728, against V3's 0.766 (R2) and 0.771 (R3).
 2. Decay over 406 steps, mix
    `qknow=16, qweb=12, v4web=12, v4ufw=8, v4cos=10, v4py=8, v4code=5, v4math=6, qmath=2, v4wiki=3, sftmix=3, lbook=8, larx=5, lsyn=2`
 3. SFT (V4's set), Roost, final evals, GGUF export and C# parity.
+
+Roost (self-facts, `row-self-x2`): recall 1/7 → 7/7, answer NLL 3.12 → 0.0008, val regression
+−1.3% (slightly better), 1,346 slots written. Asked as chat questions, recall fell 4/7 → 3/7.
 
 Base model after the decay (`v41_base`): HellaSwag 0.3232, ARC-Easy 0.4516, ARC-Challenge 0.2457,
 OpenBookQA 0.286, WinoGrande 0.5083 (mean 0.363); probes kv 0.726, copy 0.796, two-hop 0.813;
