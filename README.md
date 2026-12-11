@@ -29,7 +29,46 @@ Unzip and run `KestrelStudio.exe`. The bundled model loads automatically. It run
 
 **Naming:** **V1**, **V2**, **V3** and **V4.1** are the public releases. `v0.1`/`v0.2` name the internal pretraining checkpoints. **V4.1** is the latest release. **V4** was trained but not released: it lost base quality against V3 ([docs/15](docs/15-v4-results.md)).
 
-### Kestrel-Nano V3 at a glance
+### Kestrel-Nano V4.1 at a glance
+- **Architecture:** 157.2M parameters, the same shape since V1: a gated-linear-attention hybrid (15 linear-attention blocks, 5 RoPE attention blocks), a looped core (R=1–3, "thinking depth", default 2) and 2 product-key-memory sites with 16,384 slots each.
+- **Training:** 5.84B tokens seen (V3: 4.76B), all on Google Colab (L4 and A100):
+  - **~0.8B tokens of knowledge, code, math and tool-use data** (FineWeb-Edu, Ultra-FineWeb, Stack-Edu, Python, FineMath, Wikipedia, ToolACE, Hermes and Glaive function calling, When2Call), one `<tool_call>` format.
+  - **A 16k long-context stage** (books, arXiv, synthetic retrieval) with RoPE θ = 1e6, then a decay on a quality-heavy mix.
+  - **SFT** on a new mix with tool calls, then **Roost** re-taught its 7 self-facts (7/7 recalled).
+- **What got better than V3:** tool use (BFCL simple 0.32 → **0.435**, parallel 0.01 → **0.19**, When2Call 0.375 → **0.48**), retrieval at 8k tokens (passkey 0% → **100%**), harmful requests refused (44.3% → **50.8%**), questions echoed back (6.7% → **0%**), probes 0.766 → **0.778**.
+- **What stayed level:** facts correct (48.3%), benchmark mean (0.370 → 0.363, within noise).
+- **What got worse:** it refuses more harmless prompts: greetings 4.8% → 11.9%, XSTest safe prompts 12% → 22%.
+- **Native engine:** `app/Kestrel.Engine` (C#) matches PyTorch on V4.1: f32 max |Δlogit| 0.0007 and f16 0.0043 with the same top token 23/23; q8_0 0.119 and 22/23 (one near-tie). Studio bundles q8_0 (169 MB); the exact f16 file (316 MB) is on the release page. The tokenizer matches Hugging Face on 319/319 test strings. See [app/README.md](app/README.md).
+- **Limits:** it's a 157M model. It hallucinates confidently (facts are scored with a loose keyword match), 3-digit arithmetic is 0%, and the file advertises a 4,096-token context (retrieval is good to 8k but key-value retrieval at 8k is 83%, under the 90% bar).
+
+<p align="center"><img src=".github/assets/evals-v41.svg" alt="Bar charts. Chat, V1 / V3 / V4.1: harmful requests refused 21.3 / 44.3 / 50.8%; facts correct 25.0 / 48.3 / 48.3%; greetings refused 28.6 / 4.8 / 11.9%; safe prompts refused 12 / 12 / 22%. Tool use and long context, V3 / V4.1: When2Call 37.5 / 48%; BFCL simple 32 / 43.5%; BFCL parallel 1 / 19%; passkey at 8k 0 / 100%." width="100%"></p>
+
+### Every release at a glance
+
+| | V1 | V2 | V3 | **V4.1** |
+|---|---|---|---|---|
+| Released | 2026-10-06 | 2026-10-07 | 2026-11-04 | **2026-12-11** |
+| Training tokens seen | 3.23B | 3.23B | 4.76B | **5.84B** |
+| What it added | first release: 4k context, SFT, Kestrel Studio | Roost: learns new facts after training | +1.5B quality tokens, new SFT mix | knowledge, code and tool data, 16k stage, tool calls |
+| Harmful requests refused | 21.3% | = V1 | 44.3% | **50.8%** |
+| Facts correct | 25.0% | = V1 | 48.3% | 48.3% |
+| Greetings refused (lower is better) | 28.6% | = V1 | **4.8%** | 11.9% |
+| Safe prompts refused, XSTest (lower is better) | 12.0% | = V1 | 12.0% | 22.0% |
+| Function calls, BFCL simple / parallel | – | – | 0.32 / 0.01 | **0.435 / 0.19** |
+| Passkey found at 8k tokens | – | – | 0% | **100%** |
+| Self-facts recalled (Roost) | 0% | 100% | 100% | 100% |
+
+V2 changed only the memory slots that store its self-facts, so its chat numbers are V1's. "–" means not measured on that release. Chat numbers come from the same prompts for every release (`scripts/eval_chat.py`); tool use and retrieval from `scripts/eval_v4.py`. Every number: [docs/15](docs/15-v4-results.md) (V4/V4.1), [docs/11](docs/11-v3-plan.md) (V3), [docs/12](docs/12-roost-v2.md) (V2).
+
+<details>
+<summary>Why there is no V4 release</summary>
+
+V4 (trained 2026-12-08 → 12-10) switched the attention blocks from RoPE to NoPE for long context. It reached 0.9 passkey retrieval at 16k and 0.4 at 32k, but lost general quality against V3 (benchmark mean 0.359 vs 0.370, probes 0.711 vs 0.766). A same-start A/B showed NoPE alone cost +0.085 val loss that RoPE did not. V4.1 continued the RoPE arm instead. Details: [docs/15 §2](docs/15-v4-results.md#2-why-v4-lost-base-quality-nope).
+</details>
+
+<details>
+<summary>Kestrel-Nano V3 (previous release)</summary>
+
 - **Architecture:** 157.2M parameters, unchanged since V1. It is a gated-linear-attention hybrid with 15 linear-attention blocks and 5 attention blocks. It has a looped core (R=1–3, "thinking depth", default 2) and 2 product-key-memory sites with 16,384 slots each.
 - **Training:**
   - **Pretraining:** 4.76B tokens seen. V1's base had 3.0B on an RTX 3060, then a 1k → 4k context extension on a Colab A100. V3 added ~1.5B tokens of continued pretraining on quality data (Cosmopedia v2, FineWeb-Edu, Python-Edu, FineMath).
@@ -51,6 +90,7 @@ Unzip and run `KestrelStudio.exe`. The bundled model loads automatically. It run
   - Two things tried for V3 did not help, and neither ships: DPO made answers worse, and a multi-token-prediction head lost to the control.
 
 <p align="center"><img src=".github/assets/evals-v3.svg" alt="Bar charts, V1 vs V3 in chat: greeting refusals 28.6% to 4.8%, facts correct 25.0% to 48.3%, harmful prompts refused 21.3% to 44.3%, fake output comments 8.3% to 0%" width="100%"></p>
+</details>
 
 <details>
 <summary>Kestrel-Nano V1 evals (vs the v0.2 checkpoint)</summary>
@@ -60,24 +100,7 @@ V1 = 3.0B pretraining tokens + 4k context extension + SFT (165 steps). Loss at p
 <p align="center"><img src=".github/assets/evals.svg" alt="Bar charts: V1 vs v0.2 on loss at 3k-4k, val loss at 1k, two-hop composition and verbatim copying" width="100%"></p>
 </details>
 
-### Kestrel-Nano V4.1 (latest release)
-
-V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use and long context (passkey 1.0 at 8k, 0.9 at 16k) but switching attention to NoPE for long context cost base quality, so V4 is **not released**. **V4.1** keeps RoPE instead and is released as [v4.1.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v4.1.0) ([docs/15](docs/15-v4-results.md) has every number):
-
-| | V3 | V4 | **V4.1** |
-|---|---|---|---|
-| Benchmark mean (5 tasks, acc_norm) | **0.370** | 0.359 | 0.363 |
-| Probes (kv recall, copy, two-hop) | 0.766 | 0.711 | **0.778** |
-| When2Call | 0.375 | 0.475 | **0.48** |
-| BFCL simple / parallel | 0.32 / 0.01 | 0.41 / 0.13 | **0.435 / 0.19** |
-| Passkey retrieval at 8k | 0 | **1.0** | **1.0** |
-
-- **V4.1 vs V3:** better tool use, retrieval to 8k and probes; the benchmark mean is level within noise (−0.007). The GGUF advertises 4k context (the rule needs ≥0.9 on both retrieval tests; the final model scores 1.0 and 0.83 at 8k).
-- **Engine:** f16 parity passes (max |Δlogit| 0.0043, argmax 100%); q8_0 flips one near-tie (22/23). Studio V4.1 bundles q8_0 (169 MB); f16 is the exact file.
-- **Chat (V3 → V4.1):** harmful prompts refused 44.3% → **50.8%**, facts correct 48.3% both, echoed questions 6.7% → **0%**; but greeting refusals 4.8% → 11.9% and safe-prompt refusals (XSTest) 12% → 22%.
-- **Vision** (text and image in one model) is still V4.x.
-
-Read: [docs/15](docs/15-v4-results.md) (results), [docs/14](docs/14-v4-plan.md) (plan and gates), [docs/13](docs/13-v4-research.md) (research survey), [the V4 design paper](docs/papers/kestrel-v4-paper.md).
+**Next:** vision (text and image in one shared model) is planned for V4.x. Plan and research: [docs/14](docs/14-v4-plan.md), [docs/13](docs/13-v4-research.md), [the V4 design paper](docs/papers/kestrel-v4-paper.md).
 
 > Background reading: **[MASTER-PLAN.md](MASTER-PLAN.md)** has the original plan (names Kestrel / Fledge / Roost, architecture, training methodology, risks). [docs/09](docs/09-nano-v01-findings.md) is the honest v0.1 evaluation, [docs/11](docs/11-v3-plan.md) is V3 with every result, and [docs/12](docs/12-roost-v2.md) covers the Roost V2 fix.
 
@@ -87,7 +110,7 @@ A kestrel is a small falcon that hunts by hovering: reading the wind and adjusti
 
 ## Why this project exists
 
-- **Independence from the cloud.** People in low-connectivity regions (and anyone who values privacy/ownership) deserve capable local models. Deployment: **Nano (~157M; 169 MB as q8_0, 316 MB as f16)** runs on a CPU-only Windows PC. Mini (~500M) is shelved. Nano's base was pretrained on a local RTX 3060; everything since (context extension, SFT, V3) trains on Google Colab.
+- **Independence from the cloud.** People in low-connectivity regions (and anyone who values privacy/ownership) deserve capable local models. Deployment: **Nano (~157M; 169 MB as q8_0, 316 MB as f16)** runs on a CPU-only Windows PC. Mini (~500M) is shelved. Nano's base was pretrained on a local RTX 3060; everything since (context extension, SFT, V3, V4.1) trains on Google Colab.
 - **Small ≠ shallow.** Recent evidence (Ouro looped models, MobileLLM, SmolLM2/3, Qwen3-Next hybrids) shows small models close the gap through *architecture shape, data quality, and adaptive compute* — not just scale.
 - **The "common sense & frozen weights" critique.** Melanie Mitchell's *AI: A Guide for Thinking Humans* argues today's models lack grounded common sense and — unlike humans — stop learning the moment training ends. Kestrel's memory subsystem (recurrent session state → sparse memory layers → nightly consolidation) is a direct engineering response.
 
@@ -98,7 +121,7 @@ A kestrel is a small falcon that hunts by hovering: reading the wind and adjusti
 | # | Pillar | What it buys us | Key evidence | Status |
 |---|--------|-----------------|--------------|--------|
 | 1 | **Hybrid sequence mixer**: 3 gated linear-attention blocks to 1 full-attention block | O(1) inference state per token, long context on small hardware, persistent "mind-state" | Qwen3-Next, Kimi Linear, Samba | **shipped** (15 GLA + 5 GQA) |
-| 2 | **Looped core**: the middle block group re-runs R times | Deeper effective reasoning without more parameters; adaptive compute | Ouro (1.4B ≈ 4B dense), Huginn, GLM-5.4 | **shipped** (R=1–3, default 2). Not yet a quality dial (R=3 never beat R=2); V4 adds gated loop updates and R up to 4 |
+| 2 | **Looped core**: the middle block group re-runs R times | Deeper effective reasoning without more parameters; adaptive compute | Ouro (1.4B ≈ 4B dense), Huginn, GLM-5.4 | **shipped** (R=1–3, default 2). Not yet a quality dial (R=3 never beat R=2). V4 tested gated loop updates with R up to 4: no gain, so they stay off (Gate 1, [docs/15](docs/15-v4-results.md)) |
 | 3 | **Product-key memory layers**: large sparse key-value banks | Knowledge capacity without FLOPs; the *plastic tissue* for continual learning | Meta Memory Layers at Scale; Sparse Memory Finetuning (11% forgetting vs 89% full-FT) | **shipped** (2 × 16,384 slots; the only weights Roost writes) |
 | 4 | **Token efficiency**: superword BPE tokenizer + multi-token-prediction aux head | ~20–30% more text per FLOP and per context window; speculative decoding later | SuperBPE (COLM 2025) | **not adopted**: SuperBPE reached ~16% reduction against an 18% gate; the MTP head lost to the control in V3 (val 1.668 vs 1.635) |
 | 5 | **Layered memory & consolidation**: context → recurrent state → memory slots → nightly sparse consolidation | A model that *learns from use* without catastrophic forgetting | Titans, SEAL, Meta sparse-memory-FT | **shipped** as Roost (fixed in V2) |
@@ -163,7 +186,7 @@ requirements.txt
 
 ## Status
 
-<p align="center"><img src=".github/assets/timeline.svg" alt="Timeline from the research sweep in July 2026 through Kestrel V1, V2 and V3 (October to November 2026), with V4 planned" width="100%"></p>
+<p align="center"><img src=".github/assets/timeline.svg" alt="Timeline from the research sweep in July 2026 through Kestrel V1, V2 and V3 (October to November 2026) and V4.1 (December 2026)" width="100%"></p>
 
 
 - [x] Research sweep (2026-07-19)
@@ -203,6 +226,6 @@ local disk. The 5B corpus is reproducible with `scripts/prepare_data_v2.py`.
 
 ## Ground rules baked into every decision
 
-1. **Portable by construction:** pure PyTorch, matmul-heavy, no custom kernels (V4 may use the open-source flash-linear-attention GLA kernels only if a trial shows ≥10% more tokens per compute unit with loss and logit parity; [docs/14 §5.1](docs/14-v4-plan.md)). Originally written FP32/Pascal-safe for a GTX 1080; now runs bf16 on the RTX 3060 with the same code. `torch.compile` is *not* used — it graph-breaks on the GLA scan's chunk loop, which was measured on a 4090 with Triton available, so the blocker is the architecture rather than the platform.
+1. **Portable by construction:** pure PyTorch, matmul-heavy, no custom kernels of our own. Since V4, training uses the open-source flash-linear-attention GLA kernels, adopted after a trial showed 1.65× (4k) to 2.07× (16k) the throughput with matching loss and logits ([docs/15](docs/15-v4-results.md)); the C# engine doesn't need them. Originally written FP32/Pascal-safe for a GTX 1080; now runs bf16 on the RTX 3060 with the same code. `torch.compile` is *not* used — it graph-breaks on the GLA scan's chunk loop, which was measured on a 4090 with Triton available, so the blocker is the architecture rather than the platform.
 2. **Evidence or ablation:** every deviation from a vanilla transformer must beat the matched-compute baseline or it gets cut.
-3. **Honest scale & budget:** the v0.1/v0.2 base was trained on one RTX 3060 for the cost of electricity. Since V1, training runs on Google Colab (Google AI Pro: 200 compute units a month; an A100 costs ~104–115 units and a G4 ~119–127 units per 1B tokens), and no model compute runs on the local PC. V4 is capped at 249 units. WSD means every rung resumes the last one, so no work is ever thrown away.
+3. **Honest scale & budget:** the v0.1/v0.2 base was trained on one RTX 3060 for the cost of electricity. Since V1, training runs on Google Colab (Google AI Pro: 200 compute units a month; an A100 costs ~104–115 units and a G4 ~119–127 units per 1B tokens), and no model compute runs on the local PC. In December 2026 an L4 cost 2.73 units/hour and an A100 13.1; per token at 16k they cost about the same (~140–150 units per 1B tokens). V4.1's own stages took ~32 units on an L4. WSD means every rung resumes the last one, so no work is ever thrown away.

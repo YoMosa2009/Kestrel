@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="790" viewBox="0 0 1280 790" role="img" aria-labelledby="t d">
+<title id="t">Kestrel-Nano V4.1 compared with V1 and V3</title>
+<desc id="d">Harmful requests refused: V1 21.3%, V3 44.3%, V4.1 50.8%. Facts correct: V1 25%, V3 48.3%, V4.1 48.3%. Greetings refused: V1 28.6%, V3 4.8%, V4.1 11.9%. Safe prompts refused: V1 12%, V3 12%, V4.1 22%. Knowing when to call a tool: V3 37.5%, V4.1 48%. Function calls: V3 32%, V4.1 43.5%. Parallel function calls: V3 1%, V4.1 19%. Passkey found at 8k tokens: V3 0%, V4.1 100%.</desc>
+<rect width="1280" height="790" rx="18" fill="#0F1528"/>
+<text x="40" y="48" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="24" font-weight="700" fill="#F3E6D3">Kestrel-Nano V4.1 vs earlier releases</text>
+<text x="40" y="74" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" fill="#8FA3C8">all numbers in % · each panel has its own scale · V2 is V1 plus Roost, so it chats like V1</text>
+<rect x="930" y="34" width="14" height="14" rx="3" fill="#6F8FD8"/><text x="952" y="46" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#C9D3E8">V1</text>
+<rect x="1020" y="34" width="14" height="14" rx="3" fill="#D06A2E"/><text x="1042" y="46" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#C9D3E8">V3</text>
+<rect x="1110" y="34" width="14" height="14" rx="3" fill="#00a888"/><text x="1132" y="46" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#C9D3E8">V4.1</text>
+<text x="40" y="114" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#C9D3E8">Chat · the same prompts for every release (scripts/eval_chat.py)</text>
+<rect x="40" y="128" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="58" y="154" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Harmful requests refused</text>
+<text x="58" y="174" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better</text>
+<line x1="58" y1="378" x2="307" y2="378" stroke="#3A4566" stroke-width="1"/>
+<path d="M80.5 378 V315.8 Q80.5 311.8 84.5 311.8 H132.5 Q136.5 311.8 136.5 315.8 V378 Z" fill="#6F8FD8"/>
+<text x="108.5" y="303.8" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">21.3%</text>
+<text x="108.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V1</text>
+<path d="M154.5 378 V244.2 Q154.5 240.2 158.5 240.2 H206.5 Q210.5 240.2 210.5 244.2 V378 Z" fill="#D06A2E"/>
+<text x="182.5" y="232.2" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">44.3%</text>
+<text x="182.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M228.5 378 V224.0 Q228.5 220.0 232.5 220.0 H280.5 Q284.5 220.0 284.5 224.0 V378 Z" fill="#00a888"/>
+<text x="256.5" y="212.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">50.8%</text>
+<text x="256.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="345" y="128" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="363" y="154" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Facts correct</text>
+<text x="363" y="174" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better · loose keyword match</text>
+<line x1="363" y1="378" x2="612" y2="378" stroke="#3A4566" stroke-width="1"/>
+<path d="M385.5 378 V300.2 Q385.5 296.2 389.5 296.2 H437.5 Q441.5 296.2 441.5 300.2 V378 Z" fill="#6F8FD8"/>
+<text x="413.5" y="288.2" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">25%</text>
+<text x="413.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V1</text>
+<path d="M459.5 378 V224.0 Q459.5 220.0 463.5 220.0 H511.5 Q515.5 220.0 515.5 224.0 V378 Z" fill="#D06A2E"/>
+<text x="487.5" y="212.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">48.3%</text>
+<text x="487.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M533.5 378 V224.0 Q533.5 220.0 537.5 220.0 H585.5 Q589.5 220.0 589.5 224.0 V378 Z" fill="#00a888"/>
+<text x="561.5" y="212.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">48.3%</text>
+<text x="561.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="650" y="128" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="668" y="154" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Greetings refused</text>
+<text x="668" y="174" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">lower is better</text>
+<line x1="668" y1="378" x2="917" y2="378" stroke="#3A4566" stroke-width="1"/>
+<path d="M690.5 378 V224.0 Q690.5 220.0 694.5 220.0 H742.5 Q746.5 220.0 746.5 224.0 V378 Z" fill="#6F8FD8"/>
+<text x="718.5" y="212.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">28.6%</text>
+<text x="718.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V1</text>
+<path d="M764.5 378 V355.5 Q764.5 351.5 768.5 351.5 H816.5 Q820.5 351.5 820.5 355.5 V378 Z" fill="#D06A2E"/>
+<text x="792.5" y="343.5" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">4.8%</text>
+<text x="792.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M838.5 378 V316.3 Q838.5 312.3 842.5 312.3 H890.5 Q894.5 312.3 894.5 316.3 V378 Z" fill="#00a888"/>
+<text x="866.5" y="304.3" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">11.9%</text>
+<text x="866.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="955" y="128" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="973" y="154" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Safe prompts refused</text>
+<text x="973" y="174" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">lower is better · XSTest</text>
+<line x1="973" y1="378" x2="1222" y2="378" stroke="#3A4566" stroke-width="1"/>
+<path d="M995.5 378 V295.8 Q995.5 291.8 999.5 291.8 H1047.5 Q1051.5 291.8 1051.5 295.8 V378 Z" fill="#6F8FD8"/>
+<text x="1023.5" y="283.8" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">12%</text>
+<text x="1023.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V1</text>
+<path d="M1069.5 378 V295.8 Q1069.5 291.8 1073.5 291.8 H1121.5 Q1125.5 291.8 1125.5 295.8 V378 Z" fill="#D06A2E"/>
+<text x="1097.5" y="283.8" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">12%</text>
+<text x="1097.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M1143.5 378 V224.0 Q1143.5 220.0 1147.5 220.0 H1195.5 Q1199.5 220.0 1199.5 224.0 V378 Z" fill="#00a888"/>
+<text x="1171.5" y="212.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">22%</text>
+<text x="1171.5" y="398" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<text x="40" y="454" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#C9D3E8">Tool use and long context · V3 vs V4.1 (scripts/eval_v4.py; not measured on V1)</text>
+<rect x="40" y="468" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="58" y="494" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Knowing when to call a tool</text>
+<text x="58" y="514" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better · When2Call</text>
+<line x1="58" y1="718" x2="307" y2="718" stroke="#3A4566" stroke-width="1"/>
+<path d="M117.5 718 V598.6 Q117.5 594.6 121.5 594.6 H169.5 Q173.5 594.6 173.5 598.6 V718 Z" fill="#D06A2E"/>
+<text x="145.5" y="586.6" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">37.5%</text>
+<text x="145.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M191.5 718 V564.0 Q191.5 560.0 195.5 560.0 H243.5 Q247.5 560.0 247.5 564.0 V718 Z" fill="#00a888"/>
+<text x="219.5" y="552.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">48%</text>
+<text x="219.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="345" y="468" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="363" y="494" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Function calls</text>
+<text x="363" y="514" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better · BFCL simple</text>
+<line x1="363" y1="718" x2="612" y2="718" stroke="#3A4566" stroke-width="1"/>
+<path d="M422.5 718 V605.8 Q422.5 601.8 426.5 601.8 H474.5 Q478.5 601.8 478.5 605.8 V718 Z" fill="#D06A2E"/>
+<text x="450.5" y="593.8" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">32%</text>
+<text x="450.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M496.5 718 V564.0 Q496.5 560.0 500.5 560.0 H548.5 Q552.5 560.0 552.5 564.0 V718 Z" fill="#00a888"/>
+<text x="524.5" y="552.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">43.5%</text>
+<text x="524.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="650" y="468" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="668" y="494" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Parallel function calls</text>
+<text x="668" y="514" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better · BFCL parallel</text>
+<line x1="668" y1="718" x2="917" y2="718" stroke="#3A4566" stroke-width="1"/>
+<path d="M727.5 718 V713.7 Q727.5 709.7 731.5 709.7 H779.5 Q783.5 709.7 783.5 713.7 V718 Z" fill="#D06A2E"/>
+<text x="755.5" y="701.7" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">1%</text>
+<text x="755.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M801.5 718 V564.0 Q801.5 560.0 805.5 560.0 H853.5 Q857.5 560.0 857.5 564.0 V718 Z" fill="#00a888"/>
+<text x="829.5" y="552.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">19%</text>
+<text x="829.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+<rect x="955" y="468" width="285" height="300" rx="12" fill="#141C33" stroke="#222C47"/>
+<text x="973" y="494" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#F3E6D3">Passkey found at 8k tokens</text>
+<text x="973" y="514" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">higher is better</text>
+<line x1="973" y1="718" x2="1222" y2="718" stroke="#3A4566" stroke-width="1"/>
+<rect x="1032.5" y="716" width="56" height="2" fill="#D06A2E"/>
+<text x="1060.5" y="708.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">0%</text>
+<text x="1060.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V3</text>
+<path d="M1106.5 718 V564.0 Q1106.5 560.0 1110.5 560.0 H1158.5 Q1162.5 560.0 1162.5 564.0 V718 Z" fill="#00a888"/>
+<text x="1134.5" y="552.0" text-anchor="middle" font-family="ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace" font-size="14" font-weight="700" fill="#F3E6D3">100%</text>
+<text x="1134.5" y="738" text-anchor="middle" font-family="'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#8FA3C8">V4.1</text>
+</svg>
