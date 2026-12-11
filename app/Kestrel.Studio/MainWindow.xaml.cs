@@ -355,7 +355,7 @@ public partial class MainWindow : Window
     void UpdateLabels()
     {
         int r = (int)LoopsSlider.Value;
-        LoopsText.Text = $"R = {r} " + (r == 1 ? "(fast)" : r == 2 ? "(trained)" : "(deep)");
+        LoopsText.Text = $"R = {r} " + (r == 1 ? "(fast)" : r == 2 ? "(default)" : r == 3 ? "(deep)" : "(deepest)");
         TempText.Text = $"Temperature {TempSlider.Value:F2}" + (TempSlider.Value < 0.01 ? " (greedy)" : "");
         TopPText.Text = $"Top-p {TopPSlider.Value:F2}";
         TopKText.Text = $"Top-k {(int)TopKSlider.Value}" + (TopKSlider.Value == 0 ? " (off)" : "");

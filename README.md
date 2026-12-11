@@ -9,7 +9,7 @@
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/runs%20on-Windows%2010%2F11%20x64-0F1528?style=flat-square">
   <img alt="PyTorch training on Colab" src="https://img.shields.io/badge/training-PyTorch%20on%20Colab-0F1528?style=flat-square">
   <img alt=".NET 8 engine" src="https://img.shields.io/badge/engine-.NET%208%20%2F%20C%23-0F1528?style=flat-square">
-  <a href="docs/14-v4-plan.md"><img alt="Next: V4 planned" src="https://img.shields.io/badge/next-V4%20planned-5A6C9A?style=flat-square"></a>
+  <a href="docs/15-v4-results.md"><img alt="Next: V4.1 built, release pending" src="https://img.shields.io/badge/next-V4.1%20built%2C%20release%20pending-5A6C9A?style=flat-square"></a>
 </p>
 
 # Project Kestrel
@@ -26,7 +26,7 @@
 
 Unzip and run `KestrelStudio.exe`. The bundled model loads automatically. It runs on any 64-bit Windows 10/11 PC.
 
-**Naming:** **V1**, **V2** and **V3** are the public releases. `v0.1`/`v0.2` name the internal pretraining checkpoints. **V4** is the next model: researched and planned, not trained yet ([docs/14](docs/14-v4-plan.md)).
+**Naming:** **V1**, **V2** and **V3** are the public releases. `v0.1`/`v0.2` name the internal pretraining checkpoints. **V4** was trained but is not released (it lost base quality against V3); **V4.1** is built and is the next release candidate ([docs/15](docs/15-v4-results.md)).
 
 ### Kestrel-Nano V3 at a glance
 - **Architecture:** 157.2M parameters, unchanged since V1. It is a gated-linear-attention hybrid with 15 linear-attention blocks and 5 attention blocks. It has a looped core (R=1–3, "thinking depth", default 2) and 2 product-key-memory sites with 16,384 slots each.
@@ -59,18 +59,24 @@ V1 = 3.0B pretraining tokens + 4k context extension + SFT (165 steps). Loss at p
 <p align="center"><img src=".github/assets/evals.svg" alt="Bar charts: V1 vs v0.2 on loss at 3k-4k, val loss at 1k, two-hop composition and verbatim copying" width="100%"></p>
 </details>
 
-### Next: Kestrel V4 (planned, not started)
+### Next: Kestrel V4.1 (built, release pending)
 
-V4 keeps Kestrel-Nano at V3's size (~157.3M; +0.1M) and trains it within **249 Colab compute units on a G4** (~25 GPU-hours, ~1.5B new tokens). Nothing is trained until the go.
+V4 trained on Colab (2026-12-08 → 12-10) at V3's size. It improved tool use and long context (passkey 1.0 at 8k, 0.9 at 16k) but switching attention to NoPE for long context cost base quality, so V4 is **not released**. **V4.1** keeps RoPE instead and is the release candidate ([docs/15](docs/15-v4-results.md) has every number):
 
-- **Looping:** gated loop updates in the style of Z.ai's GLM-5.4 "Damp Gate", plus input re-injection and a loop-index embedding, with R up to 4. The aim is to make the looped core a real quality dial.
-- **Longer context:** NoPE with log-length scaling in the attention layers, trained at 16k then 32k. The target is reliable 16k retrieval; 32k is reported, not claimed.
-- **Knowledge, code and tools:** ~0.8B tokens of quality web, synthetic Q&A, code and math data, and one `<tool_call>` format.
-- **Vision** (text and image in one shared model) moves to V4.x. V4 runs only a small smoke test of it.
+| | V3 | V4 | **V4.1** |
+|---|---|---|---|
+| Benchmark mean (5 tasks, acc_norm) | **0.370** | 0.359 | 0.363 |
+| Probes (kv recall, copy, two-hop) | 0.766 | 0.711 | **0.778** |
+| When2Call | 0.375 | 0.475 | **0.48** |
+| BFCL simple / parallel | 0.32 / 0.01 | 0.41 / 0.13 | **0.435 / 0.19** |
+| Passkey retrieval at 8k | 0 | **1.0** | **1.0** |
 
-<p align="center"><img src=".github/assets/v4-plan.svg" alt="V4 plan: 249 Colab units on a G4 — measure 8, data prep 4, pilot 24, knowledge 108, long context 80, release 11, evals and reserve 14" width="100%"></p>
+- **V4.1 vs V3:** better tool use, retrieval to 8k and probes; the benchmark mean is level within noise (−0.007). The GGUF advertises 4k context (the rule needs ≥0.9 on both retrieval tests; the final model scores 1.0 and 0.83 at 8k).
+- **Engine:** f16 parity passes (max |Δlogit| 0.0043, argmax 100%); q8_0 flips one near-tie (22/23). Studio V4.1 bundles q8_0 (169 MB); f16 is the exact file.
+- **Chat (V3 → V4.1):** harmful prompts refused 44.3% → **50.8%**, facts correct 48.3% both, echoed questions 6.7% → **0%**; but greeting refusals 4.8% → 11.9% and safe-prompt refusals (XSTest) 12% → 22%.
+- **Vision** (text and image in one model) is still V4.x.
 
-Read: [docs/13](docs/13-v4-research.md) (research survey), [docs/14](docs/14-v4-plan.md) (plan and gates), [the V4 design paper](docs/papers/kestrel-v4-paper.md), and the [research report](reports/Kestrel%20V4%20research%20roadmap.md).
+Read: [docs/15](docs/15-v4-results.md) (results), [docs/14](docs/14-v4-plan.md) (plan and gates), [docs/13](docs/13-v4-research.md) (research survey), [the V4 design paper](docs/papers/kestrel-v4-paper.md).
 
 > Background reading: **[MASTER-PLAN.md](MASTER-PLAN.md)** has the original plan (names Kestrel / Fledge / Roost, architecture, training methodology, risks). [docs/09](docs/09-nano-v01-findings.md) is the honest v0.1 evaluation, [docs/11](docs/11-v3-plan.md) is V3 with every result, and [docs/12](docs/12-roost-v2.md) covers the Roost V2 fix.
 
@@ -115,8 +121,9 @@ docs/
   11-v3-plan.md                 V3 plan: multi-token prediction, then distillation from a local teacher
   12-roost-v2.md                Roost V2: what was wrong with consolidation, the fixes, the measurements
   13-v4-research.md             V4 research survey: looping (GLM-5.4), long context, early-fusion vision, data, components
-  14-v4-plan.md                 V4 plan (proposed, not started): text-only ~157.3M, 249 G4 units, gated phases
-  papers/kestrel-v4-paper.md    V4 design paper (proposal; V4 not trained, no V4 results yet)
+  14-v4-plan.md                 V4 plan: text-only ~157.3M, gated phases (as planned; results in docs/15)
+  15-v4-results.md              V4 and V4.1 results: why NoPE cost base quality, V4.1 with RoPE
+  papers/kestrel-v4-paper.md    V4 design paper (the proposal, written before training)
 reports/                        V4 research roadmap (the synthesized report)
 research_notes/                 the cited source notes behind it (looping, vision, long context, data, ...)
 kestrel/                        the model and trainer, trained and running
@@ -141,6 +148,8 @@ scripts/
   roost_v2.py                   Roost V2 benchmark sweep + builds Kestrel-Nano V2 (assemble_v2.py, roost_v2_release.py)
   export_gguf.py                checkpoint -> .gguf (arch "kestrel"; f32/f16/q8_0) + parity fixture
   eval_context.py               loss by position out to 4k
+  v4_pipeline.py  v4_finish.py  V4 end to end on Colab (resumable, gated); bench_v4.py, eval_v4.py, prepare_v4.py, prepare_sft_v4.py
+  v41.py                        V4.1: RoPE 16k extension, decay, SFT, Roost, export
 notebooks/
   kestrel_colab.ipynb           Colab A100: 4k context extension -> SFT -> Roost -> release export
   kestrel_v2_roost.ipynb        Colab: Roost V2 sweep + V2 build, from the public release (no Drive)
@@ -173,7 +182,9 @@ requirements.txt
 - [x] **Kestrel V2: Roost consolidation**: V1's consolidation learned nothing, and its test couldn't have shown it if it had. Fixed and measured in [docs/12](docs/12-roost-v2.md): V1 recalled **0%** of taught facts. V2's consolidation recalls **100%** of the 7 self-facts it was taught (answer NLL 3.26 → 0.001) at **+0.04%** regression, with every non-memory weight bit-identical. The 50-fact nonsense benchmark reaches 40% (gate 60%), so that one is **not passed yet** ([v2.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v2.0.0))
 - [x] **V3** ([docs/11 "Agreed V3 plan"](docs/11-v3-plan.md)): fix what V2 gets wrong in chat (refuses greetings, echoes questions, fake code output). Steps: new SFT mix (done, greetings and stock lines fixed), **DPO** (tried, made answers worse, not adopted), an **MTP head** ablation (lost to the control, stays off), **continued pretraining on ~1.5B quality tokens** (Cosmopedia v2, FineWeb-Edu, Python-Edu, FineMath; done, val loss 1.635 → 1.598), then re-SFT, Roost and release. All training runs on Colab (A100, or a G4 when none is free), steps 0–5 are done: V3 is built (harmful requests refused 18% → 44%, greeting refusals 7% → 5%, f16 engine parity passes) and is released as [v3.0.0](https://github.com/YoMosa2009/Kestrel/releases/tag/v3.0.0). Logit distillation from a local teacher was dropped as too expensive. VLM is deferred
 - [x] **V4 research** (2026-12-07): survey of looped transformers (incl. Z.ai's GLM-5.4), long context, early-fusion vision, data and 2026 open-weight releases ([docs/13](docs/13-v4-research.md), [paper](docs/papers/kestrel-v4-paper.md))
-- [ ] **V4** ([docs/14](docs/14-v4-plan.md)): text-only, ~157.3M, 249 Colab units on a G4: measure → pilot → knowledge/code/tools → long context (16k target) → SFT and release. Vision moves to V4.x. **Not started**
+- [x] **V4** ([docs/14](docs/14-v4-plan.md), [docs/15](docs/15-v4-results.md), 2026-12-08 → 12-10): trained on Colab (L4, then A100). Tool use and long context up (passkey 1.0 at 8k, 0.9 at 16k), but the NoPE switch cost base quality (benchmark mean 0.370 → 0.359), so **V4 is not released**
+- [x] **V4.1** (2026-12-11): V4 with RoPE instead of NoPE: benchmark mean 0.363 (V3 0.370, level within noise), probes 0.778, When2Call 0.48, BFCL 0.435, passkey 1.0 at 8k; f16 parity passes. ~32 L4 units
+- [ ] **V4.1 release**: Kestrel Studio V4.1 bundle, GitHub release (chat eval done: harmful refused 50.8%)
 
 <p align="center"><img src=".github/assets/roost-recall.svg" alt="Roost recall per consolidation run against the 60% gate; the V2 one-fact-per-row build reaches 100% and passes" width="100%"></p>
 

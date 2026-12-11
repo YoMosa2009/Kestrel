@@ -90,7 +90,8 @@ def _q8_0(a: np.ndarray) -> bytes:
 def _pick_type(name: str, a: np.ndarray, want: int) -> int:
     # Only 2-D weight matrices are quantized; norms, biases, gates, conv taps,
     # PKM keys and q_scale stay F32 (tiny, and precision-sensitive).
-    if want == F32 or a.ndim != 2 or a.shape[-1] % 32 != 0 or name.endswith("keys"):
+    if (want == F32 or a.ndim != 2 or a.shape[-1] % 32 != 0 or name.endswith("keys")
+            or name.startswith("loop_") or "out_gate" in name or "canon" in name):
         return F32
     return want
 
@@ -128,7 +129,7 @@ def write_gguf(path: str, meta: dict, tensors: dict[str, np.ndarray], dtype: int
 
 # ------------------------------------------------------------------ kestrel
 
-def collect(ckpt_path: str, tok_path: str, name: str, version: str = ""):
+def collect(ckpt_path: str, tok_path: str, name: str, version: str = "", context: int = 0):
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     sd = ck["model"]
@@ -167,7 +168,16 @@ def collect(ckpt_path: str, tok_path: str, name: str, version: str = ""):
         meta[f"kestrel.{k}"] = int(cfg[k])
     meta["kestrel.rope_theta"] = float(cfg["rope_theta"])
     meta["kestrel.rope_scale"] = float(cfg.get("rope_scale", 1.0))
-    meta["kestrel.context_length"] = int(1024 * cfg.get("rope_scale", 1.0))
+    meta["kestrel.context_length"] = int(context or cfg.get("context_length")
+                                         or 1024 * cfg.get("rope_scale", 1.0))
+    # V4 architecture flags (absent = V3 behaviour, which the engine assumes for old files)
+    meta["kestrel.attn_rope"] = cfg.get("attn_pos", "rope") == "rope"
+    meta["kestrel.qk_norm"] = bool(cfg.get("qk_norm", True))
+    for k in ("loop_gate", "loop_reinject", "loop_embed", "attn_logscale", "attn_out_gate",
+              "value_residual", "canon"):
+        meta[f"kestrel.{k}"] = bool(cfg.get(k, False))
+    meta["kestrel.attn_logscale_floor"] = int(cfg.get("attn_logscale_floor", 4096))
+    meta["kestrel.canon_kernel"] = int(cfg.get("canon_kernel", 4))
     meta["kestrel.pkm_sites"] = [int(s) for s in cfg["pkm_sites"]]
     meta["kestrel.tie_embeddings"] = bool(cfg.get("tie_embeddings", True))
     meta["tokenizer.ggml.model"] = "gpt2"
@@ -218,13 +228,15 @@ def main():
     ap.add_argument("--dtype", choices=["f32", "f16", "q8_0"], default="f16")
     ap.add_argument("--name", default="Kestrel-Nano")
     ap.add_argument("--version", default="", help='release label stored in the file, e.g. "V1"')
+    ap.add_argument("--context", type=int, default=0,
+                    help="context length to advertise (V4: the longest length that passed NIAH)")
     ap.add_argument("--fixture", default=None, help="also write PyTorch reference logits here")
     ap.add_argument("--save-pt", default=None,
                     help="also write a weights-only PyTorch checkpoint (cfg + model, no optimizer)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
 
-    meta, tensors, cfg = collect(args.ckpt, args.tokenizer, args.name, args.version)
+    meta, tensors, cfg = collect(args.ckpt, args.tokenizer, args.name, args.version, args.context)
     dtype = {"f32": F32, "f16": F16, "q8_0": Q8_0}[args.dtype]
     write_gguf(args.out, meta, tensors, dtype)
     n = sum(a.size for a in tensors.values())

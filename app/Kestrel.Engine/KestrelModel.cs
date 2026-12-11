@@ -23,6 +23,8 @@ public sealed class KestrelModel
 
     readonly float[] _embed, _normF, _ropeInv;
     readonly Block[] _blocks;
+    // V4 loop package (null when off)
+    readonly float[]? _loopGateW, _loopGateB, _loopReinject, _loopEmb;
 
     sealed class Lin
     {
@@ -48,6 +50,9 @@ public sealed class KestrelModel
         // attention
         public Lin Wq = null!, Wk = null!, Wv = null!;
         public Lin Wo = null!;
+        public Lin? OutGate; public float[]? LogScale, Vres;
+        // V4 Canon convs (d, k), identity at init
+        public float[]? CanonA, CanonM;
         // MLP
         public Lin Up = null!, Down = null!;
         public Pkm? Pkm;
@@ -87,6 +92,10 @@ public sealed class KestrelModel
                 b.Wk = L($"{p}.mixer.wk", c.NKvHeads * hd, d);
                 b.Wv = L($"{p}.mixer.wv", c.NKvHeads * hd, d);
                 b.Wo = L($"{p}.mixer.wo", d, c.NHeads * hd);
+                if (c.AttnOutGate) b.OutGate = L($"{p}.mixer.out_gate", c.NHeads, d, bias: true);
+                if (c.AttnLogscale) b.LogScale = T($"{p}.mixer.log_scale");
+                if (c.ValueResidual) b.Vres = T($"{p}.mixer.vres");
+                if (c.Canon) b.CanonA = T($"{p}.canon_a.weight");
             }
             else
             {
@@ -98,6 +107,7 @@ public sealed class KestrelModel
                 b.OutNorm = T($"{p}.mixer.out_norm.weight");
                 b.QScale = T($"{p}.mixer.q_scale");
             }
+            if (c.Canon) b.CanonM = T($"{p}.canon_m.weight");
             b.Up = L($"{p}.mlp.w_up", 2 * c.DFf, d);
             b.Down = L($"{p}.mlp.w_down", d, c.DFf);
             if (c.HasPkm(idx))
@@ -117,6 +127,10 @@ public sealed class KestrelModel
             _blocks[idx] = b;
             progress?.Report(++done / (double)total);
         }
+
+        if (c.LoopGate) { _loopGateW = T("loop_gate_w"); _loopGateB = T("loop_gate_b"); }
+        if (c.LoopReinject) _loopReinject = T("loop_reinject");
+        if (c.LoopEmbed) _loopEmb = T("loop_emb");
 
         _ropeInv = new float[hd / 2];
         for (int i = 0; i < hd / 2; i++)
@@ -151,12 +165,39 @@ public sealed class KestrelModel
         for (int i = 0; i < t; i++)
             Array.Copy(_embed, (long)tokens[i] * d, x, (long)i * d, d);
 
-        for (int i = 0; i < c.NEntry; i++) RunBlock(_blocks[i], st.Entry[i], x, t, st.Position);
+        float[]? vFirst = null;      // V4 value residual: the first attention layer's values
+        for (int i = 0; i < c.NEntry; i++) RunBlock(_blocks[i], st.Entry[i], x, t, st.Position, ref vFirst);
+        var e = c.LoopReinject ? (float[])x.Clone() : null;
         for (int r = 0; r < st.Loops; r++)
+        {
+            // docs/14 §3.1: u = x + s_r*e + p_r ; h = Core(u) ; x <- x + beta_r (h - x)
+            var u = c.LoopGate ? (float[])x.Clone() : x;
+            if (e != null && r > 0)
+                for (int i = 0; i < t; i++)
+                    TensorPrimitives.MultiplyAdd(e.AsSpan(i * d, d), _loopReinject.AsSpan((r - 1) * d, d),
+                                                 u.AsSpan(i * d, d), u.AsSpan(i * d, d));
+            if (_loopEmb != null)
+                for (int i = 0; i < t; i++)
+                    TensorPrimitives.Add(u.AsSpan(i * d, d), _loopEmb.AsSpan(r * d, d), u.AsSpan(i * d, d));
             for (int i = 0; i < c.NCore; i++)
-                RunBlock(_blocks[c.NEntry + i], st.Core[r, i], x, t, st.Position);
+                RunBlock(_blocks[c.NEntry + i], st.Core[r, i], u, t, st.Position, ref vFirst);
+            if (c.LoopGate)
+            {
+                var w = _loopGateW.AsSpan(r * d, d);
+                var xn = new float[d];
+                for (int i = 0; i < t; i++)
+                {
+                    var xi = x.AsSpan(i * d, d);
+                    Ops.RmsNorm(xi, ReadOnlySpan<float>.Empty, xn);
+                    float beta = 1f / (1f + MathF.Exp(-(TensorPrimitives.Dot(xn, w) + _loopGateB![r])));
+                    var hi = u.AsSpan(i * d, d);
+                    for (int j = 0; j < d; j++) xi[j] += beta * (hi[j] - xi[j]);
+                }
+            }
+            else x = u;
+        }
         for (int i = 0; i < c.NExit; i++)
-            RunBlock(_blocks[c.NEntry + c.NCore + i], st.Exit[i], x, t, st.Position);
+            RunBlock(_blocks[c.NEntry + c.NCore + i], st.Exit[i], x, t, st.Position, ref vFirst);
 
         st.Position += t;
         st.Tokens.AddRange(tokens.ToArray());
@@ -181,15 +222,17 @@ public sealed class KestrelModel
         return logits;
     }
 
-    void RunBlock(Block b, BlockState bs, float[] x, int t, int pos0)
+    void RunBlock(Block b, BlockState bs, float[] x, int t, int pos0, ref float[]? vFirst)
     {
         int d = Config.DModel;
         var h = new float[t * d];
         for (int i = 0; i < t; i++) Ops.RmsNorm(x.AsSpan(i * d, d), b.Norm1, h.AsSpan(i * d, d));
-        var y = b.IsAttn ? Attention(b, bs, h, t) : Gla(b, bs, h, t);
+        if (b.CanonA != null) h = CanonConv(b.CanonA, bs.CanonA!, h, t);
+        var y = b.IsAttn ? Attention(b, bs, h, t, ref vFirst) : Gla(b, bs, h, t);
         TensorPrimitives.Add(x, y, x);
 
         for (int i = 0; i < t; i++) Ops.RmsNorm(x.AsSpan(i * d, d), b.Norm2, h.AsSpan(i * d, d));
+        if (b.CanonM != null) h = CanonConv(b.CanonM, bs.CanonM!, h, t);
         TensorPrimitives.Add(x, Mlp(b, h, t), x);
 
         if (b.Pkm != null)
@@ -197,6 +240,26 @@ public sealed class KestrelModel
             for (int i = 0; i < t; i++) Ops.RmsNorm(x.AsSpan(i * d, d), b.Norm3, h.AsSpan(i * d, d));
             TensorPrimitives.Add(x, ProductKeyMemory(b.Pkm, h, t, pos0), x);
         }
+    }
+
+    /// <summary>Canon layer: depthwise causal conv over [cached k-1 inputs, this segment], no
+    /// activation (kestrel/model.py CanonConv). Updates the cache.</summary>
+    float[] CanonConv(float[] w, float[] cache, float[] h, int t)
+    {
+        int d = Config.DModel, k = Config.CanonKernel;
+        var pad = new float[(k - 1 + t) * d];
+        Array.Copy(cache, pad, (k - 1) * d);
+        Array.Copy(h, 0, pad, (k - 1) * d, t * d);
+        var y = new float[t * d];
+        for (int i = 0; i < t; i++)
+            for (int ch = 0; ch < d; ch++)
+            {
+                float s = 0f;
+                for (int j = 0; j < k; j++) s += w[ch * k + j] * pad[(i + j) * d + ch];
+                y[i * d + ch] = s;
+            }
+        Array.Copy(pad, t * d, cache, 0, (k - 1) * d);
+        return y;
     }
 
     float[] Mlp(Block b, float[] h, int t)
@@ -277,7 +340,7 @@ public sealed class KestrelModel
         return y;
     }
 
-    float[] Attention(Block b, BlockState bs, float[] h, int t)
+    float[] Attention(Block b, BlockState bs, float[] h, int t, ref float[]? vFirst)
     {
         var c = Config;
         int nh = c.NHeads, kvh = c.NKvHeads, hd = c.HeadDim, rep = nh / kvh;
@@ -287,6 +350,15 @@ public sealed class KestrelModel
         b.Wq.Apply(h, q, t);
         b.Wk.Apply(h, k, t);
         b.Wv.Apply(h, v, t);
+        if (c.ValueResidual)
+        {
+            if (vFirst == null) vFirst = (float[])v.Clone();       // this is the first attention layer
+            else
+            {
+                float a0 = 1f + b.Vres![0], a1 = b.Vres[1];
+                for (int i = 0; i < v.Length; i++) v[i] = v[i] * a0 + a1 * vFirst[i];
+            }
+        }
 
         int pos0 = bs.Len;
         for (int i = 0; i < t; i++)
@@ -294,7 +366,16 @@ public sealed class KestrelModel
             float pos = (pos0 + i) / c.RopeScale;
             for (int hh = 0; hh < nh; hh++) NormRope(q.AsSpan((i * nh + hh) * hd, hd), pos);
             for (int hh = 0; hh < kvh; hh++) NormRope(k.AsSpan((i * kvh + hh) * hd, hd), pos);
+            if (b.LogScale != null)
+            {
+                // q *= 1 + a_h log(floor((t+1)/floor) + 1): exactly 1 below the floor
+                double f = Math.Log(Math.Floor((pos0 + i + 1) / (double)c.AttnLogscaleFloor) + 1);
+                for (int hh = 0; hh < nh; hh++)
+                    TensorPrimitives.Multiply(q.AsSpan((i * nh + hh) * hd, hd), (float)(1 + b.LogScale[hh] * f),
+                                              q.AsSpan((i * nh + hh) * hd, hd));
+            }
         }
+        bs.EnsureKv(pos0 + t, kvh * hd, c.ContextLength);
         Array.Copy(k, 0, bs.K!, pos0 * kvh * hd, t * kvh * hd);
         Array.Copy(v, 0, bs.V!, pos0 * kvh * hd, t * kvh * hd);
         bs.Len += t;
@@ -315,15 +396,28 @@ public sealed class KestrelModel
                 TensorPrimitives.MultiplyAdd(new ReadOnlySpan<float>(V, (j * kvh + kh) * hd, hd), p[j], oh, oh);
         });
 
+        if (b.OutGate != null)
+        {
+            var g = new float[t * nh];
+            b.OutGate.Apply(h, g, t);
+            for (int i = 0; i < t; i++)
+                for (int hh = 0; hh < nh; hh++)
+                {
+                    float s = 1f / (1f + MathF.Exp(-g[i * nh + hh]));
+                    TensorPrimitives.Multiply(o.AsSpan((i * nh + hh) * hd, hd), s, o.AsSpan((i * nh + hh) * hd, hd));
+                }
+        }
         var y = new float[t * c.DModel];
         b.Wo.Apply(o, y, t);
         return y;
     }
 
-    /// <summary>Parameter-free RMS norm over the head dim, then interleaved-pair RoPE.</summary>
+    /// <summary>Parameter-free RMS norm over the head dim (QK-norm), then interleaved-pair RoPE;
+    /// each step only if the model uses it (V4 NoPE attention skips RoPE).</summary>
     void NormRope(Span<float> x, float pos)
     {
-        Ops.RmsNorm(x, ReadOnlySpan<float>.Empty, x);
+        if (Config.QkNorm) Ops.RmsNorm(x, ReadOnlySpan<float>.Empty, x);
+        if (!Config.AttnRope) return;
         for (int i = 0; i < x.Length / 2; i++)
         {
             float f = pos * _ropeInv[i], cs = MathF.Cos(f), sn = MathF.Sin(f);

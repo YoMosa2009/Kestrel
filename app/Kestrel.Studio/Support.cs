@@ -13,7 +13,7 @@ namespace Kestrel.Studio;
 public static class AppPaths
 {
     /// <summary>Release label of this build of the app (bundled with the same-numbered model).</summary>
-    public const string StudioVersion = "V3";
+    public const string StudioVersion = "V4.1";
 
     /// <summary>Folder the exe runs from: a .gguf shipped next to it is offered without copying.</summary>
     public static readonly string ExeDir = AppContext.BaseDirectory;
@@ -49,7 +49,7 @@ public sealed class Settings
     /// current release's sampling defaults once, because they were tuned for an older model.</summary>
     public string? Defaults { get; set; }
 
-    /// <summary>The system prompt V3's chat eval was scored with.</summary>
+    /// <summary>The system prompt the V3 and V4 chat evals were scored with.</summary>
     public const string DefaultSystemPrompt = "You are Kestrel-Nano, a small AI assistant made by MalxTech.";
 
     public static Settings Load()

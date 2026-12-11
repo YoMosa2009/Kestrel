@@ -101,6 +101,9 @@ def build_optimizers(model: nn.Module, muon_lr: float = 0.02, adamw_lr: float = 
             adam_nodecay.append(p)            # PKM value slots (plastic tissue)
         elif isinstance(getattr(model, "embed", None), nn.Embedding) and p is model.embed.weight:
             adam_decay.append(p)              # tied token embedding (wd on)
+        elif name.startswith("loop_") or "canon" in name or "out_gate" in name:
+            adam_nodecay.append(p)            # V4 gates / per-pass vectors / conv taps: 2-D
+                                              # but not linear maps, so never orthogonalized
         elif p.ndim == 2:
             muon_params.append(p)             # 2-D linear weight matrices -> Muon
         else:

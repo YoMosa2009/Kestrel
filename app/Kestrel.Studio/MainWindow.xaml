@@ -136,7 +136,7 @@
               <DockPanel Margin="0,8,0,0">
                 <TextBlock x:Name="LoopsText" DockPanel.Dock="Right" Width="90" TextAlignment="Right"
                            FontWeight="SemiBold"/>
-                <Slider x:Name="LoopsSlider" Minimum="1" Maximum="3" TickFrequency="1"
+                <Slider x:Name="LoopsSlider" Minimum="1" Maximum="4" TickFrequency="1"
                         ValueChanged="OnLoopsChanged"/>
               </DockPanel>
 
